@@ -8,8 +8,9 @@ The native app mirrors the web frontend's UX (Stations → Shows → Year/Month 
 
 - Xcode 26.x on Apple Silicon (deployment target iOS 18.4 / macOS 15.4).
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`.
-- A reachable s3player backend (e.g. `https://s3player.local.168234.xyz` or a local `http://localhost:47653`).
+- A reachable s3player backend (e.g. `https://s3player.local.168234.xyz` or a local `http://localhost:47653`), or one running with P2P enabled, which needs no URL (see [Sign-in](#sign-in)).
 - The site password configured on that backend.
+- Nothing extra for the P2P core: it is a prebuilt Rust static library that Xcode downloads from an s3player release (see [P2P core](#p2p-core)). Rust is only needed to build it yourself.
 
 The helper scripts that wrap shared tooling (`scripts/create-archive-ios.sh`, `run-device-ios.sh`, `list-devices-ios.sh`, `serve-ipa-ota.sh`, `mac-ci.sh`) also need the sibling [`../devtools`](https://github.com/andrewtheguy/devtools) checkout, or `DEVTOOLS_DIR` pointing to it. They read this repo's values from `.devtools.conf`.
 
@@ -96,10 +97,11 @@ ci/ci.sh device         # opt-in: signed device build
 | `macos` | Unsigned Release build of the native Mac app | Yes |
 | `unsigned` | Unsigned Release iOS archive: no signature or profile, the Release bundle id, and the background audio mode in `Info.plist` | Yes |
 | `device` | Signed Debug device build and signature verification (needs `Developer.local.xcconfig` or `S3PLAYER_CI_TEAM`) | No |
+| `core` | Builds the P2P core from the sibling `../s3player` working tree and makes the jobs named after it link that build | No |
 
 Run `simulator` before a standalone `smoke`: smoke uses its existing build, and runs it on the `iPhone 17` simulator; set `S3PLAYER_CI_SIM` to another installed simulator name. Products live under `build/ci/`, or under `S3PLAYER_CI_BUILD_DIR` when set.
 
-From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree and `../devtools` to the Mac build host and runs `ci/ci.sh` there, streaming the output back (`--sync-only` and `--shell` push without running).
+From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree, the sibling `../s3player` (for the `core` job) and `../devtools` to the Mac build host and runs `ci/ci.sh` there, streaming the output back (`--sync-only` and `--shell` push without running).
 
 ### On GitHub
 
@@ -135,9 +137,31 @@ It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already 
 
   To build it yourself instead, use `scripts/create-archive-macos.sh`.
 
+## P2P core
+
+P2P sign-in is carried by a Rust library, the crate `crates/s3player-p2p` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. Its macOS slice is universal, like the Mac app; it has no Intel simulator slice, so simulator builds are arm64.
+
+- **Pinned release (default).** The package downloads `libs3player-apple.xcframework.zip` from an s3player release, by URL and checksum. `scripts/bump-xcframework.sh [tag]` moves the pin (and `S3PLAYER_CORE_VERSION` in `project.yml`) to a release, the latest when no tag is given.
+- **Local build.** To try an unreleased core, build it in the sibling checkout and generate and build with `S3PLAYER_LOCAL_XCFRAMEWORK=1`. The choice is made when the project is generated, so set it for both:
+
+  ```sh
+  (cd ../s3player && ./build-apple.sh release)
+  S3PLAYER_LOCAL_XCFRAMEWORK=1 xcodegen generate
+  S3PLAYER_LOCAL_XCFRAMEWORK=1 xcodebuild ...
+  ```
+
+  `ci/ci.sh core simulator smoke` does the same in one go. Regenerate without the variable to go back to the pinned release.
+
 ## Sign-in
 
-The first screen asks for **Host** and **Password**. Host is the backend base URL (e.g. `https://s3player.local.168234.xyz`); password is the site password configured on the server. The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
+The first screen offers two ways to reach the server, and asks for the site password either way:
+
+- **API URL**: **Host** is the backend base URL (e.g. `https://s3player.local.168234.xyz`).
+- **P2P (experimental)**: **Server endpoint ID** is the 64-character ID a server started with `s3player server --p2p` logs at startup (and `s3player p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
+
+The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
+
+Over P2P the API is the same one: requests go to a bridge inside the app at `http://127.0.0.1:<port>`, which carries them to the server. The Mac app also looks for the server on the local network (the system asks for local network access once); iOS allows an app that only with a special entitlement, so there the server is always found through the public address lookup.
 
 The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of the home list.
 
@@ -175,10 +199,11 @@ The backend allows exactly one active player session at a time. The app:
 
 ## Architecture
 
-The app is a single SwiftUI target with no third-party dependencies. Its parts, by responsibility:
+The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust static library from the sibling server repo. Its parts, by responsibility:
 
 - **App entry** — picks the sign-in screen, the launch-time session validation screen, or the main UI from `AuthViewModel` state.
-- **`AuthViewModel`** — owns the host, the bearer token, and the player session token (all in `UserDefaults`); runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
+- **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch); starts the P2P session at launch and again after iOS has suspended the app; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
+- **`P2PCore`** — the wrapper around the Rust core's C interface: starts and stops the P2P session, whose loopback bridge is the host everything else talks to, and tells it when the network changes. Nothing else in the app knows which transport is in use.
 - **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
 - **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.
 - **`PlaybackController`** — one instance for the whole app. Owns the current episode, the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
@@ -215,7 +240,7 @@ The server serves one API version at a time and answers 400 for any other. The a
 
 ## Known limitations
 
-Rare timing cases in sign-out and progress sync that are accepted, not handled, are listed in [docs/known-limitations.md](docs/known-limitations.md).
+Rare timing cases in sign-out and progress sync that are accepted, not handled, and the limits of the experimental P2P mode, are listed in [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Distribution
 

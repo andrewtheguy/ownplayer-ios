@@ -20,9 +20,19 @@
 #              the archived bundle
 #   device     signed Debug device-slice .app — what scripts/run-device-ios.sh
 #              builds; proves the signing setup without a phone
+#   core       build the P2P core from the sibling ../s3player working tree
+#              (its build-apple.sh) and make every job named after it link
+#              that build instead of the pinned release
 #
 # `device` is not in the default set: it signs, so it only works on a host
 # holding the team's signing key, and the default set has to run anywhere.
+# Nor is `core`: it compiles Rust for three targets, which is minutes, and
+# only matters while ../s3player's crates/s3player-p2p is changing. Name it
+# first: `ci/ci.sh core simulator smoke`.
+#
+# Which core a job links, the pinned release or a local build, is decided
+# when the project is generated: S3PLAYER_LOCAL_XCFRAMEWORK=1 in the
+# environment (which `core` sets for the rest of the run) picks the local one.
 #
 # Products go under build/ci; S3PLAYER_CI_BUILD_DIR moves them (the GitHub
 # workflow points it at the runner's temp dir).
@@ -32,7 +42,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ALL_JOBS=(simulator smoke macos unsigned device)
+ALL_JOBS=(simulator smoke macos unsigned device core)
 DEFAULT_JOBS=(simulator smoke macos unsigned)
 
 PROJECT=s3player-app.xcodeproj
@@ -75,11 +85,29 @@ command -v xcodegen >/dev/null || die 'xcodegen not found (brew install xcodegen
 
 # The .xcodeproj is generated and gitignored, so every job starts from a
 # project regenerated out of project.yml.
-generate() { xcodegen generate; }
+generate() {
+    if [ "${S3PLAYER_LOCAL_XCFRAMEWORK:-}" = 1 ]; then
+        [ -e Packages/S3PlayerP2P/local/libs3player-app.xcframework ] \
+            || die 'local P2P core not found: run (cd ../s3player && ./build-apple.sh release), or the core job'
+        info 'linking the local P2P core (S3PLAYER_LOCAL_XCFRAMEWORK=1)'
+    fi
+    xcodegen generate
+}
+
+# Proves a not-yet-released change to the core still links into the app. The
+# generated project is left pointing at the local build: regenerate (any job
+# without the variable set does) to go back to the pinned release.
+job_core() {
+    step 'build the P2P core from ../s3player'
+    [ -d ../s3player ] || die 'no sibling ../s3player checkout'
+    ( cd ../s3player && ./build-apple.sh release )
+    export S3PLAYER_LOCAL_XCFRAMEWORK=1
+}
 
 # A generic destination, so the build does not depend on which simulators the
-# machine has (a GitHub runner's differ from a dev Mac's); it builds both
-# simulator architectures, and `smoke` installs the result on $SIM_NAME.
+# machine has (a GitHub runner's differ from a dev Mac's); it builds arm64
+# only, which is all the P2P core has (project.yml excludes x86_64), and
+# `smoke` installs the result on $SIM_NAME.
 job_simulator() {
     step 'simulator build'
     generate

@@ -13,6 +13,7 @@ struct LoginView: View {
 
     private enum Field: Hashable {
         case host
+        case serverID
         case password
     }
 
@@ -21,6 +22,7 @@ struct LoginView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
+                    modePicker
                     fields
                     if let errorMessage = auth.errorMessage {
                         Text(errorMessage)
@@ -43,28 +45,64 @@ struct LoginView: View {
             Text("S3 Player")
                 .font(.largeTitle.bold())
 
-            Text("Enter your host and site password to continue.")
+            Text(auth.mode == .p2p
+                 ? "Enter the server's endpoint ID and site password to continue."
+                 : "Enter your host and site password to continue.")
                 .font(.body)
                 .foregroundStyle(.secondary)
         }
     }
 
+    private var modePicker: some View {
+        Picker("Connect with", selection: $auth.mode) {
+            ForEach(ConnectionMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(auth.isLoggingIn)
+    }
+
     private var fields: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Host")
-                    .font(.headline)
-                TextField("Server host", text: $auth.hostText)
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: .host)
-                    .submitLabel(.next)
-                    .onSubmit { focusedField = .password }
-                    .padding(14)
-                    .background(secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 8))
+            switch auth.mode {
+            case .url:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Host")
+                        .font(.headline)
+                    TextField("Server host", text: $auth.hostText)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .host)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .password }
+                        .padding(14)
+                        .background(secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 8))
+                }
+            case .p2p:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Server endpoint ID")
+                        .font(.headline)
+                    TextField("Endpoint ID", text: $auth.serverIDText)
+                        #if os(iOS)
+                        .keyboardType(.asciiCapable)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .font(.body.monospaced())
+                        .focused($focusedField, equals: .serverID)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .password }
+                        .padding(14)
+                        .background(secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 8))
+                    Text("The server logs it at startup when it runs with P2P enabled. No server URL is needed.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -86,12 +124,17 @@ struct LoginView: View {
 
     private var signInButton: some View {
         Button(action: submit) {
-            Label(auth.isLoggingIn ? "Signing In" : "Sign In", systemImage: "arrow.right.circle.fill")
+            Label(signInTitle, systemImage: "arrow.right.circle.fill")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
         .disabled(auth.isLoggingIn)
+    }
+
+    private var signInTitle: String {
+        guard auth.isLoggingIn else { return "Sign In" }
+        return auth.mode == .p2p ? "Connecting" : "Signing In"
     }
 
     private func submit() {

@@ -8,9 +8,30 @@
 import Combine
 import Foundation
 
+/// How the app reaches the server: by URL, or over P2P (experimental) by the
+/// server's iroh endpoint ID. Sign-in is the same either way, with the site
+/// password; only the address differs.
+enum ConnectionMode: String, CaseIterable, Identifiable {
+    case url
+    case p2p
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .url: return "API URL"
+        case .p2p: return "P2P (experimental)"
+        }
+    }
+}
+
 @MainActor
 final class AuthViewModel: ObservableObject {
+    /// The mode the sign-in screen shows, and the one a session was made in.
+    @Published var mode: ConnectionMode
     @Published var hostText: String
+    /// The server's endpoint ID, for P2P.
+    @Published var serverIDText: String
     @Published var passwordText = ""
     @Published private(set) var token: String?
     @Published private(set) var host: String?
@@ -19,9 +40,26 @@ final class AuthViewModel: ObservableObject {
     @Published private(set) var isValidatingPlayerSession = false
     @Published private(set) var playerSessionValidationError: String?
     @Published private(set) var playerSessionToken: String?
+    /// P2P only: the bridge of a signed-in session is being started, or could
+    /// not be. Until it is up there is no host to send a request to.
+    @Published private(set) var isStartingP2P = false
+    @Published private(set) var p2pStartError: String?
 
     private let defaults: UserDefaults
     private let session: URLSession
+    private let p2p = P2PCore()
+    /// The endpoint ID of the signed-in P2P session.
+    private var p2pServerID: String?
+    private var p2pStartTask: Task<Void, Never>?
+    #if os(iOS)
+    private var backgroundedAt: Date?
+    /// A shorter stay in the background than this leaves the P2P session as
+    /// it is: iOS does not suspend an app that quickly.
+    private static let p2pRestartAfterBackground: TimeInterval = 30
+    #endif
+    /// How long sign-in waits for the server over P2P. A first connection goes
+    /// through address lookup and a relay, which takes a few seconds.
+    private static let p2pConnectTimeout: TimeInterval = 20
     private var heartbeatTask: Task<Void, Never>?
     private var launchValidationTask: Task<Void, Never>?
     private static let heartbeatInterval: UInt64 = 30 * 1_000_000_000
@@ -30,7 +68,9 @@ final class AuthViewModel: ObservableObject {
     private struct LaunchValidateTimedOut: Error {}
 
     private enum Keys {
+        static let mode = "auth.mode"
         static let host = "auth.host"
+        static let p2pServerID = "auth.p2p.serverID"
         static let token = "auth.token"
         static let playerSessionToken = "auth.playerSessionToken"
     }
@@ -47,24 +87,41 @@ final class AuthViewModel: ObservableObject {
     deinit {
         heartbeatTask?.cancel()
         launchValidationTask?.cancel()
+        p2pStartTask?.cancel()
     }
 
     init(defaults: UserDefaults = .standard, session: URLSession = .shared) {
         self.defaults = defaults
         self.session = session
 
+        let storedMode = defaults.string(forKey: Keys.mode).flatMap(ConnectionMode.init) ?? .url
         let storedHost = defaults.string(forKey: Keys.host)
+        let storedServerID = defaults.string(forKey: Keys.p2pServerID)
         let storedToken = defaults.string(forKey: Keys.token)
         let storedPlayerToken = defaults.string(forKey: Keys.playerSessionToken)
 
+        self.mode = storedMode
         self.hostText = storedHost ?? ""
-        self.host = storedHost
+        self.serverIDText = storedServerID ?? ""
         self.token = storedToken
         self.playerSessionToken = storedPlayerToken
 
-        // Block UI on a launch-time validate so a stale rehydrated player session token resolves before any browse / playback action runs.
-        if storedHost != nil, storedToken != nil, storedPlayerToken != nil {
-            startLaunchValidation()
+        self.host = storedMode == .url ? storedHost : nil
+
+        switch storedMode {
+        case .url:
+            // Block UI on a launch-time validate so a stale rehydrated player session token resolves before any browse / playback action runs.
+            if storedHost != nil, storedToken != nil, storedPlayerToken != nil {
+                startLaunchValidation()
+            }
+        case .p2p:
+            // The host is the bridge's address, which is new with every start:
+            // nothing can be sent, the launch validation included, before
+            // startP2P has set it.
+            self.p2pServerID = storedServerID
+            if storedServerID != nil, storedToken != nil {
+                startP2P()
+            }
         }
 
         startHeartbeat()
@@ -153,11 +210,24 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
+    /// Signed in. Over P2P that is so before there is a host: see
+    /// `isStartingP2P`.
     var isAuthenticated: Bool {
-        token != nil && host != nil
+        guard token != nil else { return false }
+        switch mode {
+        case .url: return host != nil
+        case .p2p: return p2pServerID != nil
+        }
     }
 
     func login() async {
+        switch mode {
+        case .url: await loginWithURL()
+        case .p2p: await loginWithP2P()
+        }
+    }
+
+    private func loginWithURL() async {
         let trimmedHost = hostText.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = passwordText
 
@@ -174,6 +244,126 @@ final class AuthViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoggingIn = false }
 
+        guard let token = await requestToken(baseURL: baseURL, password: password) else { return }
+        await p2p.stop()
+        p2pServerID = nil
+        defaults.set(ConnectionMode.url.rawValue, forKey: Keys.mode)
+        defaults.set(baseURL.absoluteString, forKey: Keys.host)
+        defaults.set(token, forKey: Keys.token)
+        self.host = baseURL.absoluteString
+        self.token = token
+        passwordText = ""
+    }
+
+    private func loginWithP2P() async {
+        let serverID = serverIDText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let password = passwordText
+
+        guard P2PCore.isEndpointID(serverID) else {
+            errorMessage = "Enter the server's endpoint ID: 64 letters and digits, as the server prints it."
+            return
+        }
+        guard !password.isEmpty else {
+            errorMessage = "Enter the site password."
+            return
+        }
+
+        isLoggingIn = true
+        errorMessage = nil
+        defer { isLoggingIn = false }
+
+        let baseURL: URL
+        do {
+            baseURL = try await p2p.start(serverID: serverID)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        // Checked first, so an unreachable server is reported as that and not
+        // as whatever the sign-in request fails with.
+        guard await p2p.waitConnected(timeout: Self.p2pConnectTimeout) else {
+            await p2p.stop()
+            errorMessage = "Could not reach the server. Check the endpoint ID, and that the server is running with P2P enabled."
+            return
+        }
+        guard let token = await requestToken(baseURL: baseURL, password: password) else {
+            await p2p.stop()
+            return
+        }
+        // The bridge's address is not kept: the next launch starts a new one.
+        // (The stored host is the URL mode's, and stays for its field.)
+        defaults.set(ConnectionMode.p2p.rawValue, forKey: Keys.mode)
+        defaults.set(serverID, forKey: Keys.p2pServerID)
+        defaults.set(token, forKey: Keys.token)
+        serverIDText = serverID
+        p2pServerID = serverID
+        p2pStartError = nil
+        self.host = baseURL.absoluteString
+        self.token = token
+        passwordText = ""
+    }
+
+    /// Bring up the bridge of the signed-in P2P session: at launch, on Retry,
+    /// and when iOS may have closed the old one's sockets. The session's
+    /// address changes, so the host does.
+    func startP2P() {
+        guard let serverID = p2pServerID, token != nil else { return }
+        p2pStartTask?.cancel()
+        // Only a first start holds the UI back: a restart has a host already,
+        // and the requests made across it fail and are retried as on any
+        // network blip.
+        let isFirstStart = host == nil
+        isStartingP2P = isFirstStart
+        p2pStartError = nil
+        p2pStartTask = Task {
+            do {
+                let baseURL = try await p2p.start(serverID: serverID)
+                guard !Task.isCancelled, p2pServerID == serverID else { return }
+                host = baseURL.absoluteString
+                isStartingP2P = false
+                // Dial now, so the first request does not wait for it. Whether
+                // it works is for the requests themselves to find out.
+                Task { [p2p] in _ = await p2p.waitConnected(timeout: Self.p2pConnectTimeout) }
+                // As at a URL-mode launch: a rehydrated player session is
+                // checked before anything browses or plays.
+                if isFirstStart, playerSessionToken != nil {
+                    startLaunchValidation()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                isStartingP2P = false
+                if host == nil {
+                    p2pStartError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// The app went to the background or came back. A P2P session does not
+    /// survive iOS suspending the app: its sockets are closed under it, the
+    /// bridge's listener included. So after a real stay in the background it
+    /// is started again, unless audio was playing, which keeps the app (and
+    /// the session, which is saving progress) running throughout.
+    func sceneBecameActive(isPlaying: Bool) {
+        #if os(iOS)
+        defer { backgroundedAt = nil }
+        guard mode == .p2p, isAuthenticated, !isPlaying,
+              let backgroundedAt,
+              Date().timeIntervalSince(backgroundedAt) >= Self.p2pRestartAfterBackground
+        else { return }
+        startP2P()
+        #endif
+    }
+
+    func sceneEnteredBackground() {
+        #if os(iOS)
+        backgroundedAt = Date()
+        #endif
+    }
+
+    /// Exchange the site password for the bearer token, the same request over
+    /// a URL and over the P2P bridge. `nil` with `errorMessage` set on failure.
+    private func requestToken(baseURL: URL, password: String) async -> String? {
         let url = APIClient.apiURL(host: baseURL, path: "auth/login")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -185,14 +375,12 @@ final class AuthViewModel: ObservableObject {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 errorMessage = "Unexpected response from server."
-                return
+                return nil
             }
 
             switch http.statusCode {
             case 200:
-                let decoded = try JSONDecoder().decode(TokenLoginResponse.self, from: data)
-                persist(host: baseURL.absoluteString, token: decoded.token)
-                passwordText = ""
+                return try JSONDecoder().decode(TokenLoginResponse.self, from: data).token
             case 401:
                 errorMessage = "Incorrect password."
             case 400:
@@ -205,6 +393,7 @@ final class AuthViewModel: ObservableObject {
         } catch {
             errorMessage = "Could not reach host: \(error.localizedDescription)"
         }
+        return nil
     }
 
     func logout() {
@@ -213,6 +402,17 @@ final class AuthViewModel: ObservableObject {
         setPlayerSessionToken(nil)
         passwordText = ""
         errorMessage = nil
+        if mode == .p2p {
+            // The endpoint ID stays in its field for the next sign-in, like
+            // the host does; the session and its address go.
+            p2pStartTask?.cancel()
+            p2pStartTask = nil
+            p2pServerID = nil
+            host = nil
+            isStartingP2P = false
+            p2pStartError = nil
+            Task { [p2p] in await p2p.stop() }
+        }
     }
 
     /// The server answered 400: it does not serve the API version this build
@@ -222,13 +422,6 @@ final class AuthViewModel: ObservableObject {
     func endSessionForUnsupportedAPIVersion() {
         logout()
         errorMessage = APIClient.unsupportedAPIVersionMessage
-    }
-
-    private func persist(host: String, token: String) {
-        self.host = host
-        self.token = token
-        defaults.set(host, forKey: Keys.host)
-        defaults.set(token, forKey: Keys.token)
     }
 
     private func parsedHost(_ text: String) -> URL? {

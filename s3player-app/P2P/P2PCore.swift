@@ -1,0 +1,113 @@
+//
+//  P2PCore.swift
+//  s3player-app
+//
+
+import Foundation
+import Network
+
+/// The P2P transport (experimental): reaches the server by its iroh endpoint
+/// ID instead of a URL, through the Rust client core (Packages/S3PlayerP2P,
+/// declared in s3player_p2p.h).
+///
+/// A started session is a loopback HTTP bridge: every request the app sends to
+/// `http://127.0.0.1:<port>` travels to the server over iroh, and is otherwise
+/// the request it would send to a URL, with the same sign-in and the same
+/// bearer token. So nothing else in the app knows which transport is in use:
+/// `APIClient` and `AudioDownloader` are given the bridge's address as the host.
+///
+/// The session's iroh identity is made up each time it starts. The server does
+/// not tell clients apart by it, so there is no key to keep.
+///
+/// The core's calls block, and only one may run on a session at a time, so
+/// they all go through one serial queue, off the main thread.
+nonisolated final class P2PCore: @unchecked Sendable {
+    enum Failure: Error, LocalizedError {
+        case start(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .start(let message): return "Could not start P2P: \(message)"
+            }
+        }
+    }
+
+    /// Everything below is touched on this queue only.
+    private let queue = DispatchQueue(label: "s3player.p2p")
+    private var session: OpaquePointer?
+    private var pathMonitor: NWPathMonitor?
+
+    /// Whether `text` has the form of an endpoint ID: 64 hex characters.
+    static func isEndpointID(_ text: String) -> Bool {
+        s3player_p2p_is_endpoint_id(text)
+    }
+
+    /// Start a session towards `serverID`, replacing any running one, and
+    /// return the address its bridge listens at. The server is not contacted
+    /// yet: requests connect on demand, and `waitConnected` does it now.
+    func start(serverID: String) async throws -> URL {
+        // The Mac may look the server up on the local network; iOS gives an
+        // app no mDNS without a special entitlement, and the core ignores the
+        // flag there anyway.
+        #if os(macOS)
+        let mdns = true
+        #else
+        let mdns = false
+        #endif
+        let port: Result<UInt16, Failure> = await run {
+            self.stopSession()
+            s3player_p2p_init_logging()
+            var error: UnsafeMutablePointer<CChar>?
+            guard let session = s3player_p2p_start(serverID, mdns, &error) else {
+                let message = error.map { String(cString: $0) } ?? "unknown error"
+                s3player_p2p_free_string(error)
+                return .failure(.start(message))
+            }
+            self.session = session
+            self.watchNetwork()
+            return .success(s3player_p2p_port(session))
+        }
+        // A literal loopback address and a port always make a URL.
+        return URL(string: "http://127.0.0.1:\(try port.get())")!
+    }
+
+    /// Connect to the server now and say whether that worked within `timeout`.
+    func waitConnected(timeout: TimeInterval) async -> Bool {
+        let milliseconds = UInt32(max(0, timeout) * 1000)
+        return await run {
+            guard let session = self.session else { return false }
+            return Int(s3player_p2p_wait_connected(session, milliseconds)) == Int(S3PLAYER_P2P_CONNECTED)
+        }
+    }
+
+    func stop() async {
+        await run { self.stopSession() }
+    }
+
+    private func stopSession() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        s3player_p2p_stop(session)
+        session = nil
+    }
+
+    /// iroh notices most network changes itself, but not all of them on iOS,
+    /// so it is told about each one.
+    private func watchNetwork() {
+        let monitor = NWPathMonitor()
+        // Called once right away with the current path, which is harmless.
+        monitor.pathUpdateHandler = { [weak self] _ in
+            guard let self, let session = self.session else { return }
+            s3player_p2p_network_changed(session)
+        }
+        // On the session's own queue, so it never overlaps another call.
+        monitor.start(queue: queue)
+        pathMonitor = monitor
+    }
+
+    private func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+}
