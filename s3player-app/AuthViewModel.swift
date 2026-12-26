@@ -131,12 +131,14 @@ final class AuthViewModel: ObservableObject {
         startHeartbeat()
     }
 
-    /// The iroh key the P2P session runs under: made when first needed and
-    /// kept until sign-out, so that every start of the session (each launch,
-    /// each return from the background) is the same endpoint instead of a new
-    /// one. It only saves making keys over and over. The server does not know
-    /// clients by it, so it is stored like the rest of the sign-in and not
-    /// guarded as a secret.
+    /// The iroh key the signed-in P2P session runs under, kept until sign-out,
+    /// so that every start of the session (each launch, each return from the
+    /// background) is the same endpoint instead of a new one. It only saves
+    /// making keys over and over. The server does not know clients by it, so
+    /// it is stored like the rest of the sign-in and not guarded as a secret.
+    ///
+    /// Signing in stores the key it succeeded with. One is made here only for
+    /// a sign-in that came without, which is one given as launch arguments.
     private func p2pSecretKey() -> String {
         if let stored = defaults.string(forKey: Keys.p2pSecretKey) { return stored }
         let key = P2PCore.generateSecretKey()
@@ -299,9 +301,13 @@ final class AuthViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoggingIn = false }
 
+        // A key for this attempt, kept only if it signs in: a server that
+        // turned the sign-in down, or another one tried next, does not see
+        // the same endpoint again.
+        let secretKey = P2PCore.generateSecretKey()
         let baseURL: URL
         do {
-            baseURL = try await p2p.start(serverID: serverID, secretKey: p2pSecretKey())
+            baseURL = try await p2p.start(serverID: serverID, secretKey: secretKey)
         } catch {
             errorMessage = error.localizedDescription
             return
@@ -322,6 +328,7 @@ final class AuthViewModel: ObservableObject {
         // (The stored host is the URL mode's, and stays for its field.)
         defaults.set(ConnectionMode.p2p.rawValue, forKey: Keys.mode)
         defaults.set(serverID, forKey: Keys.p2pServerID)
+        defaults.set(secretKey, forKey: Keys.p2pSecretKey)
         defaults.set(token, forKey: Keys.token)
         serverIDText = serverID
         p2pServerID = serverID
