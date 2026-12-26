@@ -126,14 +126,14 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    gh workflow run release.yml -f mac_runner=macos-latest
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the Mac app (`s3player-app-macos.zip`), signed and notarized, the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `macos` and `unsigned` CI jobs build and check.
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the Mac app as a signed and notarized disk image (`s3player-app-macos.dmg`), the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `macos` and `unsigned` CI jobs build and check.
 
 - **iOS:** sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
-- **macOS:** the zip holds `s3player-app.app` for Apple Silicon Macs. Unzip it, move the app to `/Applications` and open it. To build it yourself instead, use `scripts/create-archive-macos.sh`.
+- **macOS:** for Apple Silicon Macs. Open the disk image and drag `s3player-app.app` onto the Applications folder in it. To build it yourself instead, use `scripts/create-archive-macos.sh`.
 
 ### Signing the Mac app
 
-`scripts/sign-macos-app.sh` signs the app the `macos` job builds with an Apple **Developer ID**, has Apple notarize it, staples the ticket and zips it, so a downloaded copy opens without a Gatekeeper warning. The release workflow reads these secrets of the `andrewtheguy` GitHub organization, which this repository is given access to. Its first job imports the certificate and has Apple check the API key, so a missing or wrong one stops the run before anything is built:
+`scripts/create-dmg-macos.sh` signs the app the `macos` job builds with an Apple **Developer ID** and packages it as a drag-to-Applications disk image. Both are notarized by Apple and stapled, so a downloaded copy opens without a Gatekeeper warning. The release workflow reads these secrets of the `andrewtheguy` GitHub organization, which this repository is given access to. Its first job imports the certificate and has Apple check the API key, so a missing or wrong one stops the run before anything is built:
 
 | Secret | Value |
 | --- | --- |
@@ -149,9 +149,9 @@ To sign on a Mac whose login keychain holds the certificate, from a desktop sess
 
 ```sh
 ci/ci.sh macos
-scripts/sign-macos-app.sh --notary-profile <PROFILE> \
+scripts/create-dmg-macos.sh --notary-profile <PROFILE> \
   build/ci/DerivedData-macos/Build/Products/Release/s3player-app.app \
-  build/s3player-app-macos.zip
+  build/s3player-app-macos.dmg
 ```
 
 `--skip-notarize` signs only, and `--help` explains the notarytool profile.

@@ -4,12 +4,13 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/sign-macos-app.sh [options] APP OUTPUT.zip
-  scripts/sign-macos-app.sh [options] --check
+  scripts/create-dmg-macos.sh [options] APP OUTPUT.dmg
+  scripts/create-dmg-macos.sh [options] --check
 
 Signs a built Mac app (ci/ci.sh macos makes one, unsigned) with Developer ID,
-has Apple notarize it, staples the ticket and zips it, so that a downloaded copy
-opens on any Mac without a Gatekeeper warning. APP itself is left as it is.
+has Apple notarize it, and packages it as a drag-to-Applications disk image,
+signed, notarized and stapled too, so that a downloaded copy opens on any Mac
+without a Gatekeeper warning. APP itself is left as it is.
 
 Notarization credentials, one of:
   --notary-profile NAME   A notarytool keychain profile, created once with:
@@ -68,11 +69,11 @@ done
 if [[ "$CHECK" -eq 1 ]]; then
   [[ ${#PATHS[@]} -eq 0 ]] || die "--check takes no paths (see --help)"
 else
-  [[ ${#PATHS[@]} -eq 2 ]] || die "needs the app and the zip to write (see --help)"
+  [[ ${#PATHS[@]} -eq 2 ]] || die "needs the app and the disk image to write (see --help)"
   SOURCE_APP="${PATHS[0]%/}"
   OUTPUT="${PATHS[1]}"
   [[ -f "$SOURCE_APP/Contents/Info.plist" ]] || die "not a Mac app: $SOURCE_APP"
-  [[ "$OUTPUT" == *.zip ]] || die "the output must end in .zip: $OUTPUT"
+  [[ "$OUTPUT" == *.dmg ]] || die "the output must end in .dmg: $OUTPUT"
 fi
 
 NOTARY_ARGS=()
@@ -108,7 +109,12 @@ fi
 [[ "$CHECK" -eq 0 ]] || exit 0
 
 TEMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TEMP_DIR"' EXIT
+MOUNT="$TEMP_DIR/mount"
+cleanup() {
+  [[ ! -d "$MOUNT" ]] || hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
+  rm -rf "$TEMP_DIR"
+}
+trap cleanup EXIT
 
 # Submit a file to Apple and wait for the verdict. `notarytool submit --wait`
 # exits 0 for a rejected submission too, so the status is read from its answer,
@@ -127,10 +133,10 @@ notarize() {
   }
 }
 
-zip_app() { ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl "$1" "$2"; }
-
 # A copy, without the extended attributes codesign refuses.
-APP="$TEMP_DIR/$(basename "$SOURCE_APP")"
+STAGE="$TEMP_DIR/stage"
+APP="$STAGE/$(basename "$SOURCE_APP")"
+mkdir "$STAGE"
 ditto --norsrc --noextattr --noqtn --noacl "$SOURCE_APP" "$APP"
 
 # The hardened runtime and a secure timestamp are what notarization asks for.
@@ -141,24 +147,39 @@ codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
   ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$APP"
 
 if [[ "$NOTARIZE" -eq 1 ]]; then
-  # Apple takes an archive, but the ticket is stapled to the app itself, so the
-  # zip that ships is made again afterwards.
-  zip_app "$APP" "$TEMP_DIR/submission.zip"
-  notarize "$TEMP_DIR/submission.zip"
+  # Before it goes into the image, so that the copy in /Applications carries its
+  # own ticket and opens without asking Apple's servers.
+  ditto -c -k --keepParent "$APP" "$TEMP_DIR/app.zip"
+  notarize "$TEMP_DIR/app.zip"
   xcrun stapler staple "$APP"
 fi
-zip_app "$APP" "$TEMP_DIR/signed.zip"
 
-# Checked as a user gets it: unzipped.
-mkdir "$TEMP_DIR/unzipped"
-ditto -x -k "$TEMP_DIR/signed.zip" "$TEMP_DIR/unzipped"
-UNZIPPED="$TEMP_DIR/unzipped/$(basename "$APP")"
-codesign --verify --strict --deep --verbose=2 "$UNZIPPED"
+# Made in the temp dir and moved out once finished, so that a failed run never
+# leaves an image that only looks like a release.
+DMG="$TEMP_DIR/$(basename "$OUTPUT")"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "$(basename "$APP" .app)" -srcfolder "$STAGE" \
+  -fs HFS+ -format UDZO "$DMG"
+codesign --force --timestamp --sign "$SIGN_IDENTITY" \
+  ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$DMG"
 if [[ "$NOTARIZE" -eq 1 ]]; then
-  xcrun stapler validate "$UNZIPPED"
-  spctl -a -t exec -vv "$UNZIPPED"
+  notarize "$DMG"
+  xcrun stapler staple "$DMG"
 fi
 
+# Checked as a user gets it: the image, and the app inside it.
+codesign --verify --strict --verbose=2 "$DMG"
+mkdir "$MOUNT"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+MOUNTED_APP="$MOUNT/$(basename "$APP")"
+codesign --verify --strict --deep --verbose=2 "$MOUNTED_APP"
+if [[ "$NOTARIZE" -eq 1 ]]; then
+  xcrun stapler validate "$MOUNTED_APP"
+  spctl -a -t open --context context:primary-signature -vv "$DMG"
+  spctl -a -t exec -vv "$MOUNTED_APP"
+fi
+hdiutil detach -quiet "$MOUNT"
+
 mkdir -p "$(dirname "$OUTPUT")"
-mv -f "$TEMP_DIR/signed.zip" "$OUTPUT"
+mv -f "$DMG" "$OUTPUT"
 echo "wrote $OUTPUT"

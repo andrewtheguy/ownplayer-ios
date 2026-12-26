@@ -1,8 +1,8 @@
 name: Release (Manual)
 
-# Builds the unsigned iOS archive and the Mac app, checks them, signs and
-# notarizes the Mac app, and attaches them and an unsigned .ipa to a published
-# GitHub release. Like the sibling repos (flextunnel-ios, ezvpn-apple), the tag
+# Builds the unsigned iOS archive and the Mac app, checks them, packages the Mac
+# app as a signed and notarized .dmg, and attaches them and an unsigned .ipa to a
+# published GitHub release. Like the sibling repos (flextunnel-ios, ezvpn-apple), the tag
 # and title come from the version declared in project.yml
 # (MARKETING_VERSION / CURRENT_PROJECT_VERSION), a run aborts if that tag
 # already exists — so every release needs a version bump — and it is a real
@@ -61,7 +61,7 @@ jobs:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: |
-          scripts/sign-macos-app.sh --check \
+          scripts/create-dmg-macos.sh --check \
             --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
             --key "$RUNNER_TEMP/AuthKey.p8" \
             --key-id "$ASC_API_KEY_ID" \
@@ -258,19 +258,19 @@ jobs:
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: ci/gha/import-signing-key.sh
 
-      - name: Sign, notarize and package the Mac app
+      - name: Package the Mac app (.dmg, signed and notarized)
         env:
           TMPDIR: ${{ runner.temp }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: |
-          scripts/sign-macos-app.sh \
+          scripts/create-dmg-macos.sh \
             --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
             --key "$RUNNER_TEMP/AuthKey.p8" \
             --key-id "$ASC_API_KEY_ID" \
             --issuer "$ASC_API_ISSUER_ID" \
             "$S3PLAYER_CI_BUILD_DIR/DerivedData-macos/Build/Products/Release/s3player-app.app" \
-            "$RUNNER_TEMP/s3player-app-artifacts/s3player-app-macos.zip"
+            "$RUNNER_TEMP/s3player-app-artifacts/s3player-app-macos.dmg"
 
       - name: Remove the signing key
         if: always()
@@ -282,7 +282,7 @@ jobs:
           shasum -a 256 \
             s3player-app-unsigned.ipa \
             s3player-app-ios-unsigned.xcarchive.zip \
-            s3player-app-macos.zip \
+            s3player-app-macos.dmg \
             > SHA256SUMS.txt
 
       - name: Upload artifacts
