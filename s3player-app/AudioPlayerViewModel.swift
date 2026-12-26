@@ -34,12 +34,13 @@ final class AudioPlayerViewModel: ObservableObject {
     private var didReachReadyToPlay = false
     private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
 
-    /// Gate consulted by lock-screen / Control Center "play" or
-    /// toggle-while-paused commands. Remote commands bypass the in-app
-    /// `PlaybackController.togglePlayback()` session check, so without this
-    /// gate a stale lock-screen Play button can resume audio while the session
-    /// is `.displaced`, producing an inconsistent UI.
-    var canStartRemotePlayback: () -> Bool = { true }
+    /// Called when something other than the app's own controls asks for audio
+    /// to start: a lock-screen / Control Center / headset "play" or
+    /// toggle-while-paused, or the end of an interruption. The player does
+    /// not start it itself: whether it may is for the owner to decide, which
+    /// asks the server first whether this app still holds the player session
+    /// (`PlaybackController.requestStart`), and then calls `togglePlayback()`.
+    var onStartRequested: () -> Void = {}
 
     deinit {
         // MPRemoteCommandCenter retains every closure added via addTarget(handler:).
@@ -364,8 +365,8 @@ final class AudioPlayerViewModel: ObservableObject {
             Task { @MainActor in
                 if self.isPlaying {
                     self.togglePlayback()
-                } else if self.canStartRemotePlayback() {
-                    self.togglePlayback()
+                } else if self.player != nil {
+                    self.onStartRequested()
                 }
             }
             return .success
@@ -473,9 +474,9 @@ final class AudioPlayerViewModel: ObservableObject {
         case .ended:
             guard wasPlayingBeforeInterruption else { return }
             wasPlayingBeforeInterruption = false
-            // Only resume when the system grants it (.shouldResume) and the
-            // app's own session gate still allows playback (not displaced).
-            guard options.contains(.shouldResume), canStartRemotePlayback() else { return }
+            // Only resume when the system grants it (.shouldResume). Whether
+            // the player session still allows it is for the owner to say.
+            guard options.contains(.shouldResume) else { return }
             resumeAfterInterruption()
         @unknown default:
             break
@@ -483,7 +484,7 @@ final class AudioPlayerViewModel: ObservableObject {
     }
 
     private func resumeAfterInterruption() {
-        guard let player else { return }
+        guard player != nil else { return }
         // The session is deactivated during an interruption; reactivate it
         // before resuming or play() silently no-ops.
         do {
@@ -492,21 +493,14 @@ final class AudioPlayerViewModel: ObservableObject {
             statusMessage = "Could not resume audio: \(error.localizedDescription)"
             return
         }
-        player.play()
-        isPlaying = true
-        statusMessage = "Playing."
-        updateNowPlayingInfo()
+        onStartRequested()
     }
     #endif
 
     nonisolated private func handleRemotePlay() -> MPRemoteCommandHandlerStatus {
         Task { @MainActor [weak self] in
-            guard let self, let player = self.player, !self.isPlaying else { return }
-            guard self.canStartRemotePlayback() else { return }
-            player.play()
-            self.isPlaying = true
-            self.statusMessage = "Playing."
-            self.updateNowPlayingInfo()
+            guard let self, self.player != nil, !self.isPlaying else { return }
+            self.onStartRequested()
         }
         return .success
     }
@@ -523,9 +517,9 @@ final class AudioPlayerViewModel: ObservableObject {
     }
 
     /// Toggle the lock-screen / Control Center "play" affordances. Pause stays
-    /// enabled unconditionally so the user can always stop audio. Pair this
-    /// with `canStartRemotePlayback` so a tap that slips through (button still
-    /// rendered between the disable and the next refresh) is also rejected.
+    /// enabled unconditionally so the user can always stop audio. A tap that
+    /// slips through (button still rendered between the disable and the next
+    /// refresh) goes to `onStartRequested`, whose owner rejects it too.
     func setRemotePlayCommandEnabled(_ enabled: Bool) {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = enabled

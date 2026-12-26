@@ -7,6 +7,9 @@
 
 import Combine
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 enum SessionState {
     case inactive
@@ -43,6 +46,9 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var replayConfirmNeeded: Bool = false
     @Published private(set) var phase: PlaybackPhase = .idle
     @Published private(set) var isOffline: Bool = false
+    /// Play was asked for and waits for the server to confirm the player
+    /// session, for long enough to be worth showing.
+    @Published private(set) var isConfirmingSession: Bool = false
     @Published private(set) var cachedChapters: [Chapter] = []
     /// File extension of the audio file backing the current snapshot
     /// (e.g. "mp3", "m4a", "ogg"). Mirrors `cachedSnapshot.downloadedFileExtension`
@@ -81,6 +87,7 @@ final class PlaybackController: ObservableObject {
     /// write against our completed=true write.
     private var manualCompletionInFlight = false
     private static let progressSaveInterval: UInt64 = 5_000_000_000
+    private static let sessionCheckIndicatorDelay: UInt64 = 300_000_000
 
     private let snapshotStore: PlaybackSnapshotStore?
     private let pendingProgressStore: PendingProgressStore?
@@ -98,12 +105,14 @@ final class PlaybackController: ObservableObject {
             UserDefaults.standard.object(forKey: Self.lastProgressSyncedAtKey) as? Date
         sessionState = auth.playerSessionToken != nil ? .active : .inactive
 
-        // Reject lock-screen / Control Center "start playback" commands while
-        // the session isn't active. Without this gate a Play tap would call
-        // AVPlayer.play() directly and resume audio while sessionState stays
-        // .displaced, leaving the in-app UI showing "Take Over Playback".
-        player.canStartRemotePlayback = { [weak self] in
-            self?.canControlPlayback ?? false
+        // Lock-screen / Control Center "start playback" commands, and the end
+        // of an interruption, start audio the way the app's own Play does:
+        // not while the session isn't active, and not before the server has
+        // confirmed it. Started by the player itself, a Play tap would resume
+        // audio on a session another device holds, or while sessionState is
+        // .displaced and the in-app UI shows "Take Over Playback".
+        player.onStartRequested = { [weak self] in
+            self?.requestStart()
         }
         player.setRemotePlayCommandEnabled(canControlPlayback)
 
@@ -269,7 +278,68 @@ final class PlaybackController: ObservableObject {
     }
 
     func togglePlayback() {
-        guard canControlPlayback else { return }
+        if player.isPlaying {
+            guard canControlPlayback else { return }
+            player.togglePlayback()
+        } else {
+            requestStart()
+        }
+    }
+
+    /// Start audio, for the app's own Play and for the player's
+    /// `onStartRequested`.
+    private func requestStart() {
+        guard canControlPlayback, !player.isPlaying else { return }
+        Task { await self.startIfSessionHeld() }
+    }
+
+    /// Start audio once the server has confirmed that this app still holds
+    /// the player session. Every start goes through here, except the one
+    /// right after a claim, which is that confirmation.
+    ///
+    /// `sessionState == .active` is not enough to go by: it is what the app
+    /// last heard, and another device may have taken playback over since,
+    /// while this app was in the background or between two heartbeats.
+    /// Started on that, audio would play until the first progress write was
+    /// refused, a few seconds in. When the check learns nothing (offline, no
+    /// answer in time) audio starts as before, and the next progress write
+    /// that gets through settles it.
+    ///
+    /// Asked for twice, it starts once: whichever check answers second finds
+    /// the audio playing.
+    private func startIfSessionHeld() async {
+        let episodeId = currentEpisode?.id
+        // Shown only when the answer takes a moment, so that a quick one
+        // does not flash the controls.
+        let indicator = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.sessionCheckIndicatorDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.isConfirmingSession = true
+        }
+        defer {
+            indicator.cancel()
+            isConfirmingSession = false
+        }
+        #if os(iOS)
+        // From the lock screen the app may be in the background, where iOS
+        // suspends one that plays nothing: keep it running for the check.
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "session-check")
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+        #endif
+
+        let check = await auth.checkPlayerSession(beforePlayback: true)
+        // A displacement has flipped sessionState by now, through the token.
+        // The rest may have changed while waiting: another episode picked, a
+        // download cancelled, signed out.
+        guard check != .displaced,
+              !Task.isCancelled,
+              currentEpisode?.id == episodeId,
+              canControlPlayback,
+              !player.isPlaying else { return }
         player.togglePlayback()
     }
 
@@ -301,9 +371,7 @@ final class PlaybackController: ObservableObject {
         resumePositionMs = 0
         lastSavedPositionMs = -1
         player.setResumePosition(toSeconds: 0)
-        if sessionState == .active, !player.isPlaying {
-            player.togglePlayback()
-        }
+        requestStart()
     }
 
     func markCompleted() {
@@ -557,8 +625,8 @@ final class PlaybackController: ObservableObject {
         let ext = (localURL.lastPathComponent as NSString).pathExtension
         persistSnapshot(downloadedFileExtensionOverride: ext)
 
-        if sessionState == .active, !player.isPlaying, !replayConfirmNeeded {
-            player.togglePlayback()
+        if canControlPlayback, !player.isPlaying {
+            await startIfSessionHeld()
         }
     }
 

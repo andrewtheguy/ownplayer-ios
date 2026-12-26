@@ -189,7 +189,7 @@ struct MiniNowPlayingBar: View {
 
     @ViewBuilder
     private var actionButton: some View {
-        if controller.phase.isBusy {
+        if controller.phase.isBusy || controller.isConfirmingSession {
             ProgressView()
                 .frame(width: 44, height: 44)
         } else {
