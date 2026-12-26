@@ -203,13 +203,14 @@ The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust 
 
 - **App entry** — picks the sign-in screen, the launch-time session validation screen, or the main UI from `AuthViewModel` state.
 - **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch) and the iroh key of a P2P sign-in (made for the sign-in attempt, kept in `UserDefaults` from when it succeeds until sign-out, so the session is the same endpoint each time it starts); starts the P2P session at launch and again after the app has sat in the background with nothing playing, where iOS suspends it; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
-- **`P2PCore`** — the wrapper around the Rust core's C interface: makes the key a sign-in's sessions run under, starts and stops the P2P session, whose loopback bridge is the host everything else talks to, and tells it when the network changes. Nothing else in the app knows which transport is in use.
+- **`P2PCore`** — the wrapper around the Rust core's C interface: makes the key a sign-in's sessions run under, starts and stops the P2P session, whose loopback bridge is the host everything else talks to, tells it when the network changes, and reads a snapshot of its connection's paths for the status sheet. Nothing else in the app knows which transport is in use.
 - **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
 - **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.
 - **`PlaybackController`** — one instance for the whole app. Owns the current episode, the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
 - **`AudioDownloader`** — downloads an episode's file into the app's cache with the bearer token.
 - **`AudioPlayerViewModel`** — the `AVPlayer` wrapper: prepare/seek/skip, time observation, and the lock-screen / Control Center metadata and remote commands.
 - **Now Playing UI** — a mini bar above every screen and a full-screen sheet, both driven by `PlaybackController`.
+- **Status sheet** — "Status" in the "…" menu: the app's and the server's version, when the server last accepted a progress write from this app (and how many are waiting to be sent), and the connection: the API URL, or over P2P the server's endpoint ID and the iroh connection's paths, direct or through a relay. A snapshot taken when the sheet opens and by Refresh.
 
 ## API touched
 
@@ -220,6 +221,7 @@ The server serves one API version at a time and answers 400 for any other. The a
 | Method | Path | Notes |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/login` | Site password → bearer token. |
+| `GET` | `/api/v1/status` | The server's version, for the status sheet. |
 | `GET` | `/api/v1/shows/stations` | Home stations list. |
 | `GET` | `/api/v1/shows/stations/{station}/shows` | Per-station shows. |
 | `GET` | `/api/v1/shows/favorites` | Favorite shows on the home screen. |

@@ -33,6 +33,34 @@ nonisolated final class P2PCore: @unchecked Sendable {
         }
     }
 
+    /// Where the session's connection stands and how it reaches the server,
+    /// at one moment: the core's `s3player_p2p_connection`.
+    nonisolated struct Connection: Decodable, Sendable {
+        nonisolated enum State: String, Decodable, Sendable {
+            case connecting, connected, unreachable
+        }
+
+        nonisolated struct Path: Decodable, Sendable {
+            nonisolated enum Kind: String, Decodable, Sendable {
+                /// Peer to peer.
+                case direct
+                /// Through an iroh relay.
+                case relay
+                case other
+            }
+
+            let kind: Kind
+            /// A line to show: "Direct 192.0.2.7:52186 (rtt 12ms)".
+            let display: String
+            /// Whether traffic goes over this path now.
+            let selected: Bool
+        }
+
+        let state: State
+        /// Every open path; empty unless connected.
+        let paths: [Path]
+    }
+
     /// Everything below is touched on this queue only.
     private let queue = DispatchQueue(label: "s3player.p2p")
     private var session: OpaquePointer?
@@ -86,6 +114,17 @@ nonisolated final class P2PCore: @unchecked Sendable {
         return await run {
             guard let session = self.session else { return false }
             return Int(s3player_p2p_wait_connected(session, milliseconds)) == Int(S3PLAYER_P2P_CONNECTED)
+        }
+    }
+
+    /// A snapshot of the connection, for the status sheet; nil without a
+    /// session. It neither connects nor waits for a connection being made.
+    func connection() async -> Connection? {
+        await run {
+            guard let session = self.session,
+                  let text = s3player_p2p_connection(session) else { return nil }
+            defer { s3player_p2p_free_string(text) }
+            return try? JSONDecoder().decode(Connection.self, from: Data(String(cString: text).utf8))
         }
     }
 

@@ -137,6 +137,11 @@ struct ProgressRequest: Encodable {
     let completed: Bool
 }
 
+/// What the server says of itself, for the status sheet.
+struct ServerStatus: Decodable {
+    let version: String
+}
+
 struct ProgressResponse: Codable, Hashable {
     let position_ms: Int
     let duration_ms: Int?

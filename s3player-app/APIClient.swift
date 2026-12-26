@@ -73,6 +73,10 @@ struct APIClient {
         self.auth = auth
     }
 
+    func status() async throws -> ServerStatus {
+        try await get("status")
+    }
+
     func listStations() async throws -> StationsResponse {
         try await get("shows/stations")
     }

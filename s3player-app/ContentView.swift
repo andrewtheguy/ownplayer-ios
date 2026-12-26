@@ -16,7 +16,9 @@ final class NavigationCoordinator: ObservableObject {
 private struct AppToolbarModifier: ViewModifier {
     @ObservedObject var auth: AuthViewModel
     @EnvironmentObject var navigation: NavigationCoordinator
+    @EnvironmentObject var playback: PlaybackController
     @State private var confirmSignOut = false
+    @State private var showStatus = false
 
     func body(content: Content) -> some View {
         content
@@ -33,6 +35,11 @@ private struct AppToolbarModifier: ViewModifier {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button {
+                            showStatus = true
+                        } label: {
+                            Label("Status", systemImage: "info.circle")
+                        }
                         Button(role: .destructive) {
                             confirmSignOut = true
                         } label: {
@@ -42,6 +49,9 @@ private struct AppToolbarModifier: ViewModifier {
                         Label("More", systemImage: "ellipsis")
                     }
                 }
+            }
+            .sheet(isPresented: $showStatus) {
+                StatusSheet(auth: auth, playback: playback)
             }
             .confirmationDialog(
                 "Sign out?",
