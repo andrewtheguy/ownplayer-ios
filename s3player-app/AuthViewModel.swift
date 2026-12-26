@@ -74,6 +74,7 @@ final class AuthViewModel: ObservableObject {
         static let mode = "auth.mode"
         static let host = "auth.host"
         static let p2pServerID = "auth.p2p.serverID"
+        static let p2pSecretKey = "auth.p2p.secretKey"
         static let token = "auth.token"
         static let playerSessionToken = "auth.playerSessionToken"
     }
@@ -128,6 +129,19 @@ final class AuthViewModel: ObservableObject {
         }
 
         startHeartbeat()
+    }
+
+    /// The iroh key the P2P session runs under: made when first needed and
+    /// kept until sign-out, so that every start of the session (each launch,
+    /// each return from the background) is the same endpoint instead of a new
+    /// one. It only saves making keys over and over. The server does not know
+    /// clients by it, so it is stored like the rest of the sign-in and not
+    /// guarded as a secret.
+    private func p2pSecretKey() -> String {
+        if let stored = defaults.string(forKey: Keys.p2pSecretKey) { return stored }
+        let key = P2PCore.generateSecretKey()
+        defaults.set(key, forKey: Keys.p2pSecretKey)
+        return key
     }
 
     func retryPlayerSessionValidation() {
@@ -259,6 +273,7 @@ final class AuthViewModel: ObservableObject {
         guard let token = await requestToken(baseURL: baseURL, password: password) else { return }
         await p2p.stop()
         p2pServerID = nil
+        defaults.removeObject(forKey: Keys.p2pSecretKey)
         defaults.set(ConnectionMode.url.rawValue, forKey: Keys.mode)
         defaults.set(baseURL.absoluteString, forKey: Keys.host)
         defaults.set(token, forKey: Keys.token)
@@ -286,7 +301,7 @@ final class AuthViewModel: ObservableObject {
 
         let baseURL: URL
         do {
-            baseURL = try await p2p.start(serverID: serverID)
+            baseURL = try await p2p.start(serverID: serverID, secretKey: p2pSecretKey())
         } catch {
             errorMessage = error.localizedDescription
             return
@@ -302,7 +317,8 @@ final class AuthViewModel: ObservableObject {
             await p2p.stop()
             return
         }
-        // The bridge's address is not kept: the next launch starts a new one.
+        // The bridge's address is not kept: the next launch starts a new one,
+        // under the same key.
         // (The stored host is the URL mode's, and stays for its field.)
         defaults.set(ConnectionMode.p2p.rawValue, forKey: Keys.mode)
         defaults.set(serverID, forKey: Keys.p2pServerID)
@@ -327,9 +343,10 @@ final class AuthViewModel: ObservableObject {
         let isFirstStart = host == nil
         isStartingP2P = isFirstStart
         p2pStartError = nil
+        let secretKey = p2pSecretKey()
         p2pStartTask = Task {
             do {
-                let baseURL = try await p2p.start(serverID: serverID)
+                let baseURL = try await p2p.start(serverID: serverID, secretKey: secretKey)
                 guard !Task.isCancelled, p2pServerID == serverID else { return }
                 host = baseURL.absoluteString
                 isStartingP2P = false
@@ -444,7 +461,8 @@ final class AuthViewModel: ObservableObject {
         errorMessage = nil
         if mode == .p2p {
             // The endpoint ID stays in its field for the next sign-in, like
-            // the host does; the session and its address go.
+            // the host does; the session, its address and its key go.
+            defaults.removeObject(forKey: Keys.p2pSecretKey)
             p2pStartTask?.cancel()
             p2pStartTask = nil
             p2pServerID = nil
