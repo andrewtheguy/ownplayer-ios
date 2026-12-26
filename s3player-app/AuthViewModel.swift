@@ -49,7 +49,7 @@ final class AuthViewModel: ObservableObject {
     private let session: URLSession
     private let p2p = P2PCore()
     /// The endpoint ID of the signed-in P2P session.
-    private var p2pServerID: String?
+    private(set) var p2pServerID: String?
     private var p2pStartTask: Task<Void, Never>?
     #if os(iOS)
     private var isInBackground = false
@@ -379,6 +379,12 @@ final class AuthViewModel: ObservableObject {
                 p2pStartError = error.localizedDescription
             }
         }
+    }
+
+    /// How the P2P session reaches the server right now, for the status
+    /// sheet; nil without a session, which is always so in URL mode.
+    func p2pConnection() async -> P2PCore.Connection? {
+        await p2p.connection()
     }
 
     /// A P2P session does not survive iOS suspending the app: its sockets are

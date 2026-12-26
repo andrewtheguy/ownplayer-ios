@@ -60,6 +60,14 @@ final class PlaybackController: ObservableObject {
     /// 5-second progress tick during long playback.
     @Published private(set) var currentEpisodeTick: Int = 0
 
+    /// When the server last accepted a progress write from this app, for the
+    /// status sheet; kept across launches, until sign-out. Not published: it
+    /// changes with every save, and the sheet reads it when it refreshes.
+    private(set) var lastProgressSyncedAt: Date?
+    private static let lastProgressSyncedAtKey = "playback.lastProgressSyncedAt"
+    /// Progress writes kept back for when the server can be reached again.
+    var pendingProgressCount: Int { pendingProgressStore?.entries.count ?? 0 }
+
     private var cancellables = Set<AnyCancellable>()
     private var progressTask: Task<Void, Never>?
     private var inflightPlayTask: Task<Void, Never>?
@@ -86,6 +94,8 @@ final class PlaybackController: ObservableObject {
         self.auth = auth
         self.snapshotStore = try? PlaybackSnapshotStore()
         self.pendingProgressStore = try? PendingProgressStore()
+        self.lastProgressSyncedAt =
+            UserDefaults.standard.object(forKey: Self.lastProgressSyncedAtKey) as? Date
         sessionState = auth.playerSessionToken != nil ? .active : .inactive
 
         // Reject lock-screen / Control Center "start playback" commands while
@@ -361,6 +371,7 @@ final class PlaybackController: ObservableObject {
                 completed: true
             )
             discardSupersededPendingProgress(episodeId: episodeId, sentAt: sentAt)
+            noteProgressSynced(by: client)
             completionTick &+= 1
             return true
         } catch APIError.sessionDisplaced {
@@ -742,6 +753,7 @@ final class PlaybackController: ObservableObject {
                 completed: completed
             )
             discardSupersededPendingProgress(episodeId: episode.id, sentAt: sentAt)
+            noteProgressSynced(by: client)
             lastSavedPositionMs = positionMs
             isOffline = false
             if completed { completionTick &+= 1 }
@@ -775,6 +787,20 @@ final class PlaybackController: ObservableObject {
             // Transient non-transport: keep playing; the next tick or pause retries.
             return false
         }
+    }
+
+    /// The server accepted a progress write that `client` sent, just now. A
+    /// write answered after sign-out is not recorded: sign-out has cleared
+    /// the time, and it would come back for the next sign-in to show. The
+    /// host is compared too, because the token is the same for every sign-in
+    /// with one password, on any server. That leaves signing back in to the
+    /// same server by URL: see docs/known-limitations.md.
+    private func noteProgressSynced(by client: APIClient) {
+        guard auth.token == client.bearerToken,
+              auth.host == client.host.absoluteString else { return }
+        let now = Date()
+        lastProgressSyncedAt = now
+        UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
     }
 
     private func enqueuePendingProgress(
@@ -817,6 +843,7 @@ final class PlaybackController: ObservableObject {
                     completed: entry.completed
                 )
                 store.remove(episodeId: entry.episodeId, recordedAtOrBefore: entry.recordedAt)
+                noteProgressSynced(by: client)
                 if entry.completed { completionTick &+= 1 }
             } catch {
                 // Stop flushing on the first failure; we'll retry on the next save.
@@ -868,6 +895,8 @@ final class PlaybackController: ObservableObject {
         cachedSnapshot = nil
         currentAudioFormat = nil
         pendingProgressStore?.clear()
+        lastProgressSyncedAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.lastProgressSyncedAtKey)
         player.stop()
         currentEpisode = nil
         currentShow = nil
