@@ -790,10 +790,14 @@ final class PlaybackController: ObservableObject {
     }
 
     /// The server accepted a progress write that `client` sent, just now. A
-    /// write answered after its sign-in ended is not recorded: sign-out has
-    /// cleared the time, and it would come back for the next sign-in to show.
+    /// write answered after sign-out is not recorded: sign-out has cleared
+    /// the time, and it would come back for the next sign-in to show. The
+    /// host is compared too, because the token is the same for every sign-in
+    /// with one password, on any server. That leaves signing back in to the
+    /// same server by URL: see docs/known-limitations.md.
     private func noteProgressSynced(by client: APIClient) {
-        guard auth.token == client.bearerToken else { return }
+        guard auth.token == client.bearerToken,
+              auth.host == client.host.absoluteString else { return }
         let now = Date()
         lastProgressSyncedAt = now
         UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
