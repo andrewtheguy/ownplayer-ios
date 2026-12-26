@@ -113,7 +113,9 @@ targets:
           - $(inherited)
           - -framework
           - CoreWLAN
-        # The core has no Intel simulator slice (its macOS slice is universal).
+        # The core is built for Apple Silicon only, so the Mac app and the
+        # simulator build are too.
+        "ARCHS[sdk=macosx*]": arm64
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         ENABLE_PREVIEWS: YES
         # Info.plist (repo root) adds UIBackgroundModes = [audio] and the ATS

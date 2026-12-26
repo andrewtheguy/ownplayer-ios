@@ -129,7 +129,7 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
 It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa`, the unsigned Mac app (`s3player-app-macos-unsigned.zip`) and their `SHA256SUMS.txt` — what the `unsigned` and `macos` CI jobs build and check. Nothing in it is signed.
 
 - **iOS:** sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
-- **macOS:** the zip holds a universal `s3player-app.app` (Apple Silicon and Intel). macOS refuses to open an unsigned app that was downloaded ("s3player-app" Not Opened), so remove the quarantine flag once after unzipping, then open it as usual:
+- **macOS:** the zip holds `s3player-app.app` for Apple Silicon Macs. macOS refuses to open an unsigned app that was downloaded ("s3player-app" Not Opened), so remove the quarantine flag once after unzipping, then open it as usual:
 
   ```sh
   xattr -dr com.apple.quarantine s3player-app.app
@@ -139,7 +139,7 @@ It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already 
 
 ## P2P core
 
-P2P sign-in is carried by a Rust library, the crate `crates/s3player-p2p` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. Its macOS slice is universal, like the Mac app; it has no Intel simulator slice, so simulator builds are arm64.
+P2P sign-in is carried by a Rust library, the crate `crates/s3player-p2p` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. It is built for Apple Silicon only, so the Mac app and simulator builds are arm64.
 
 - **Pinned release (default).** The package downloads `libs3player-apple.xcframework.zip` from an s3player release, by URL and checksum. `scripts/bump-xcframework.sh [tag]` moves the pin (and `S3PLAYER_CORE_VERSION` in `project.yml`) to a release, the latest when no tag is given.
 - **Local build.** To try an unreleased core, build it in the sibling checkout and generate and build with `S3PLAYER_LOCAL_XCFRAMEWORK=1`. The choice is made when the project is generated, so set it for both:
