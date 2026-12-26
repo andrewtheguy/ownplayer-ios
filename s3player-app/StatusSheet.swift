@@ -10,26 +10,41 @@ import SwiftUI
 /// last took a playback position from here, and the connection. Over P2P that
 /// is the iroh connection's paths, direct or through a relay.
 ///
-/// Everything shown is a snapshot, taken when the sheet opens and again by
-/// Refresh. Nothing here watches the connection.
+/// Everything shown is a snapshot, and nothing here watches the connection.
+/// The three sections come from three places (the server, this app's own
+/// record of its saves, and the P2P session), so each has a button that takes
+/// its snapshot again without the other two. Refresh takes all three.
 struct StatusSheet: View {
     @ObservedObject var auth: AuthViewModel
     let playback: PlaybackController
 
     @Environment(\.dismiss) private var dismiss
-    @State private var snapshot: Snapshot?
-    @State private var isRefreshing = false
-    /// Counts presses of Refresh. Each one is a new run of the task that
-    /// takes the snapshot, which ends with the sheet.
-    @State private var refreshCount = 0
+    @State private var server: Server?
+    @State private var progress: SyncedProgress?
+    @State private var connection: Connection?
+    @State private var isAskingServer = false
+    /// Count the times the server, and the P2P session, were asked for. Each
+    /// count is the identity of a task that does the asking, which ends with
+    /// the sheet.
+    @State private var serverRefreshes = 0
+    @State private var connectionRefreshes = 0
 
-    private struct Snapshot {
-        var serverVersion: String?
-        /// Why there is no `serverVersion`.
-        var serverError: String?
-        var lastProgressSyncedAt: Date?
-        var pendingProgressCount = 0
-        var connection: P2PCore.Connection?
+    /// What the server said of itself.
+    private struct Server {
+        var version: String?
+        /// Why there is no `version`.
+        var error: String?
+    }
+
+    private struct SyncedProgress {
+        var lastSyncedAt: Date?
+        var pendingCount = 0
+    }
+
+    private struct Connection {
+        /// Nil when no P2P session has been started.
+        var p2p: P2PCore.Connection?
+        var takenAt: Date
     }
 
     var body: some View {
@@ -49,14 +64,18 @@ struct StatusSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        refreshCount += 1
+                        serverRefreshes += 1
+                        connectionRefreshes += 1
+                        readProgress()
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
-                    .disabled(isRefreshing)
+                    .disabled(isAskingServer)
                 }
             }
-            .task(id: refreshCount) { await refresh() }
+            .task(id: serverRefreshes) { await askServer() }
+            .task(id: connectionRefreshes) { await readConnection() }
+            .onAppear { readProgress() }
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 460)
@@ -66,38 +85,46 @@ struct StatusSheet: View {
     }
 
     private var versionSection: some View {
-        Section("Version") {
+        Section {
             LabeledContent("App", value: AppVersion.current)
             LabeledContent("Server", value: serverVersionText)
-            if let error = snapshot?.serverError {
+            if let error = server?.error {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            SectionHeader(title: "Version", refreshLabel: "Ask the server again") {
+                serverRefreshes += 1
+            }
+            .disabled(isAskingServer)
         }
     }
 
     private var serverVersionText: String {
-        guard let snapshot else { return "…" }
-        return snapshot.serverVersion ?? "Unavailable"
+        // The dots also while it is asked again, so a press shows.
+        guard let server, !isAskingServer else { return "…" }
+        return server.version ?? "Unavailable"
     }
 
     private var progressSection: some View {
         Section {
             LabeledContent("Last synced", value: lastSyncedText)
-            if let pending = snapshot?.pendingProgressCount, pending > 0 {
+            if let pending = progress?.pendingCount, pending > 0 {
                 LabeledContent("Waiting to sync", value: pending.formatted())
             }
         } header: {
-            Text("Progress")
+            SectionHeader(title: "Progress", refreshLabel: "Read the last sync again") {
+                readProgress()
+            }
         } footer: {
             Text("When the server last accepted a playback position from this app.")
         }
     }
 
     private var lastSyncedText: String {
-        guard let snapshot else { return "…" }
-        return snapshot.lastProgressSyncedAt?.formatted(date: .abbreviated, time: .standard)
+        guard let progress else { return "…" }
+        return progress.lastSyncedAt?.formatted(date: .abbreviated, time: .standard)
             ?? "Not yet"
     }
 
@@ -112,30 +139,36 @@ struct StatusSheet: View {
             Section {
                 ValueRow(title: "Server endpoint ID", value: auth.p2pServerID ?? "None")
                 LabeledContent("State", value: stateText)
-                if let connection = snapshot?.connection {
-                    if connection.paths.isEmpty {
+                if let p2p = connection?.p2p {
+                    if p2p.paths.isEmpty {
                         Text("No path. The app connects when it next sends a request.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(connection.paths, id: \.display) { path in
+                        ForEach(p2p.paths, id: \.display) { path in
                             ConnectionPathRow(path: path)
                         }
                     }
                 }
             } header: {
-                Text("Connection (P2P)")
+                SectionHeader(title: "Connection (P2P)", refreshLabel: "Read the paths again") {
+                    connectionRefreshes += 1
+                }
             } footer: {
                 // Short enough for one line on the Mac, where a footer does
                 // not wrap.
-                Text("Taken just now. Direct is peer-to-peer; Relay goes through an iroh relay.")
+                Text("Taken at \(takenAtText). Direct is peer-to-peer; Relay is an iroh relay.")
             }
         }
     }
 
+    private var takenAtText: String {
+        connection?.takenAt.formatted(date: .omitted, time: .standard) ?? "…"
+    }
+
     private var stateText: String {
-        guard let snapshot else { return "…" }
-        switch snapshot.connection?.state {
+        guard let connection else { return "…" }
+        switch connection.p2p?.state {
         case .connected: return "Connected"
         case .connecting: return "Connecting"
         case .unreachable: return "Unreachable"
@@ -143,33 +176,71 @@ struct StatusSheet: View {
         }
     }
 
-    private func refresh() async {
-        isRefreshing = true
-        defer { isRefreshing = false }
-        var next = Snapshot()
+    /// Asks the server for its version. Over P2P the paths are read again
+    /// after it, since they are then those of the connection the request
+    /// just used, which it may have had to open.
+    private func askServer() async {
+        isAskingServer = true
+        defer { isAskingServer = false }
+        var next = Server()
         if let client = APIClient(auth: auth) {
             do {
-                next.serverVersion = try await client.status().version
+                next.version = try await client.status().version
             } catch APIError.unauthorized {
                 // Not once the sheet is closed: the sign-in may be another
                 // one by then.
                 if !Task.isCancelled { auth.logout() }
                 return
             } catch {
-                next.serverError = (error as? APIError)?.errorDescription
+                next.error = (error as? APIError)?.errorDescription
                     ?? error.localizedDescription
             }
         } else {
-            next.serverError = "Not connected."
+            next.error = "Not connected."
         }
-        // After the request, so the paths are those of the connection it
-        // just used.
-        next.connection = await auth.p2pConnection()
-        next.lastProgressSyncedAt = playback.lastProgressSyncedAt
-        next.pendingProgressCount = playback.pendingProgressCount
         // A closed sheet's request fails as cancelled, which is not news.
         guard !Task.isCancelled else { return }
-        snapshot = next
+        server = next
+        await readConnection()
+    }
+
+    /// Reads what the app has recorded of its own saves. Nothing is asked of
+    /// the server.
+    private func readProgress() {
+        progress = SyncedProgress(
+            lastSyncedAt: playback.lastProgressSyncedAt,
+            pendingCount: playback.pendingProgressCount
+        )
+    }
+
+    /// Reads the P2P session's state and paths as they are. It sends nothing,
+    /// so it neither opens a connection nor waits for one.
+    private func readConnection() async {
+        guard auth.mode == .p2p else { return }
+        let p2p = await auth.p2pConnection()
+        guard !Task.isCancelled else { return }
+        connection = Connection(p2p: p2p, takenAt: Date())
+    }
+}
+
+/// A section's title with a button that takes that section's snapshot again.
+private struct SectionHeader: View {
+    let title: String
+    /// What the button does, for VoiceOver and the Mac's tooltip.
+    let refreshLabel: String
+    let refresh: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button(action: refresh) {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(refreshLabel)
+            .help(refreshLabel)
+        }
     }
 }
 
