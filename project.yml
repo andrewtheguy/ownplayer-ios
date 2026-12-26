@@ -4,9 +4,9 @@
 # Then open s3player-app.xcodeproj and run. The .xcodeproj is generated output
 # and gitignored: change this file, not the project.
 #
-# One multi-destination target (iPhone, iPad, native Mac), pure Swift, no
-# packages. The build settings below are the ones the Xcode-created project
-# carried.
+# One multi-destination target (iPhone, iPad, native Mac): Swift, plus the
+# Rust P2P client core linked as a static library (see packages: below). The
+# build settings below are the ones the Xcode-created project carried.
 name: s3player-app
 
 options:
@@ -21,6 +21,14 @@ options:
   # (and Debug keeps the hardened runtime off there). Every target setting the
   # app needs is spelled out under targets: below.
   settingPresets: project
+
+packages:
+  # The P2P client core: a local package (Packages/S3PlayerP2P) whose binary
+  # target downloads the xcframework a ../s3player release publishes, pinned by
+  # URL + checksum, or links a local build of it when
+  # S3PLAYER_LOCAL_XCFRAMEWORK=1 at generation and build time.
+  S3PlayerP2P:
+    path: Packages/S3PlayerP2P
 
 # Signing lives in Developer.xcconfig, which #include?s the gitignored
 # per-developer Developer.local.xcconfig. Copy Developer.local.xcconfig.sample
@@ -72,25 +80,56 @@ targets:
     supportedDestinations: [iOS, macOS]
     sources:
       - s3player-app
+    dependencies:
+      - package: S3PlayerP2P
+        product: libs3player-app
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.4"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "0.0.5"
+        CURRENT_PROJECT_VERSION: "5"
+        # The ../s3player release the P2P core is pinned to
+        # (Packages/S3PlayerP2P/Package.swift); scripts/bump-xcframework.sh
+        # moves the two together.
+        S3PLAYER_CORE_VERSION: "0.0.6"
         TARGETED_DEVICE_FAMILY: "1,2"
         # A native Mac app, not Catalyst and not the iPad app run on a Mac.
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
+        # The P2P core is a C interface (P2P/P2PCore.swift calls it) in a
+        # static library, which does not carry its own system dependencies.
+        SWIFT_OBJC_BRIDGING_HEADER: s3player-app/Bridging-Header.h
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lresolv
+          - -framework
+          - Security
+          - -framework
+          - SystemConfiguration
+        # iroh's macOS network monitor reads Wi-Fi link state through CoreWLAN.
+        "OTHER_LDFLAGS[sdk=macosx*]":
+          - $(inherited)
+          - -framework
+          - CoreWLAN
+        # The core is built for Apple Silicon only, so the Mac app and the
+        # simulator build are too.
+        "ARCHS[sdk=macosx*]": arm64
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         ENABLE_PREVIEWS: YES
-        # Info.plist (repo root) only adds UIBackgroundModes = [audio]; every
-        # other key is generated from the INFOPLIST_KEY_ settings below.
+        # Info.plist (repo root) adds UIBackgroundModes = [audio] and the ATS
+        # exception for the P2P loopback bridge; every other key is generated
+        # from the INFOPLIST_KEY_ settings below.
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # P2P connects straight to a server on the same network when it can
+        # (and the Mac app looks for it over mDNS), which the system asks
+        # the user about once, with this text.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects directly to your s3player server when it is on the same network."
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         LD_RUNPATH_SEARCH_PATHS:

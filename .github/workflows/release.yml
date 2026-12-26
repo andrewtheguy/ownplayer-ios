@@ -154,7 +154,7 @@ jobs:
         run: ci/ci.sh unsigned
 
       - name: Build the Mac app unsigned (Release)
-        # Also the job CI runs: a universal build with code signing off.
+        # Also the job CI runs: an Apple Silicon build with code signing off.
         run: ci/ci.sh macos
 
       - name: Package and verify unsigned artifacts
@@ -182,10 +182,10 @@ jobs:
             fi
           done
 
-          # Universal, so the one download runs on Apple Silicon and Intel.
+          # Apple Silicon only: the P2P core it links has no Intel slice.
           mac_archs="$(lipo -archs "$mac_app_path/Contents/MacOS/s3player-app")"
-          if [[ " $mac_archs " != *" arm64 "* || " $mac_archs " != *" x86_64 "* ]]; then
-            echo "::error::The Mac app is not universal (found: $mac_archs)"
+          if [[ "$mac_archs" != "arm64" ]]; then
+            echo "::error::The Mac app is not an arm64 build (found: $mac_archs)"
             exit 1
           fi
 
