@@ -126,16 +126,35 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    gh workflow run release.yml -f mac_runner=macos-latest
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa`, the unsigned Mac app (`s3player-app-macos-unsigned.zip`) and their `SHA256SUMS.txt` — what the `unsigned` and `macos` CI jobs build and check. Nothing in it is signed.
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the Mac app (`s3player-app-macos.zip`), signed and notarized, the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `macos` and `unsigned` CI jobs build and check.
 
 - **iOS:** sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
-- **macOS:** the zip holds `s3player-app.app` for Apple Silicon Macs. macOS refuses to open an unsigned app that was downloaded ("s3player-app" Not Opened), so remove the quarantine flag once after unzipping, then open it as usual:
+- **macOS:** the zip holds `s3player-app.app` for Apple Silicon Macs. Unzip it, move the app to `/Applications` and open it. To build it yourself instead, use `scripts/create-archive-macos.sh`.
 
-  ```sh
-  xattr -dr com.apple.quarantine s3player-app.app
-  ```
+### Signing the Mac app
 
-  To build it yourself instead, use `scripts/create-archive-macos.sh`.
+`scripts/sign-macos-app.sh` signs the app the `macos` job builds with an Apple **Developer ID**, has Apple notarize it, staples the ticket and zips it, so a downloaded copy opens without a Gatekeeper warning. The release workflow reads these secrets of the `andrewtheguy` GitHub organization, which this repository is given access to. Its first job imports the certificate and has Apple check the API key, so a missing or wrong one stops the run before anything is built:
+
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_CERT_P12` | base64 of the Developer ID Application identity, exported from Keychain Access as a `.p12` **with its private key** |
+| `DEVELOPER_ID_CERT_PASSWORD` | the password given to that export |
+| `ASC_API_KEY_P8` | base64 of the App Store Connect API key's `AuthKey_XXXX.p8` |
+| `ASC_API_KEY_ID` | the key's ID, the `XXXX` of the file name |
+| `ASC_API_ISSUER_ID` | the issuer UUID shown above the keys in App Store Connect |
+
+Set each with `gh secret set <NAME> --org andrewtheguy --repos s3player-app` (`base64 < <file> | gh secret set …` for the two files). `--repos` replaces the list of repositories that can read the secret, so name them all.
+
+To sign on a Mac whose login keychain holds the certificate, from a desktop session (over ssh the login keychain is locked):
+
+```sh
+ci/ci.sh macos
+scripts/sign-macos-app.sh --notary-profile <PROFILE> \
+  build/ci/DerivedData-macos/Build/Products/Release/s3player-app.app \
+  build/s3player-app-macos.zip
+```
+
+`--skip-notarize` signs only, and `--help` explains the notarytool profile.
 
 ## P2P core
 

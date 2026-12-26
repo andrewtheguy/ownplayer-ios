@@ -1,27 +1,27 @@
 name: Release (Manual)
 
-# Builds the unsigned iOS archive and the unsigned Mac app, checks them, and
-# attaches them and an unsigned .ipa to a published GitHub release. Like the
-# sibling repos (flextunnel-ios, ezvpn-apple), the tag and title come from the
-# version declared in project.yml
+# Builds the unsigned iOS archive and the Mac app, checks them, signs and
+# notarizes the Mac app, and attaches them and an unsigned .ipa to a published
+# GitHub release. Like the sibling repos (flextunnel-ios, ezvpn-apple), the tag
+# and title come from the version declared in project.yml
 # (MARKETING_VERSION / CURRENT_PROJECT_VERSION), a run aborts if that tag
 # already exists — so every release needs a version bump — and it is a real
 # release on main, a prerelease from any other branch.
 #
-# The artifacts are unsigned: nothing here holds a signing key. Sign the iOS
-# archive with your own team to install it (xcodebuild -exportArchive on the
-# unzipped .xcarchive), or build a signed .ipa with
-# scripts/create-archive-ios.sh. The Mac app runs as it is, once the
-# quarantine flag a download carries is removed (see README.md, Releases).
+# The Mac app is signed with Developer ID and notarized, from the andrewtheguy
+# organization's secrets (README.md, Signing the Mac app). The iOS artifacts are
+# unsigned: sign the archive with your own team to install it (xcodebuild
+# -exportArchive on the unzipped .xcarchive), or build a signed .ipa with
+# scripts/create-archive-ios.sh.
 #
 # Manual only. This workflow can run on the self-hosted macvm runners, which
-# admit it by file and ref (this file on main); never give it a pull_request
-# or push trigger.
+# admit it by file and ref (this file on main), and it reads the signing key;
+# never give it a pull_request or push trigger.
 on:
   workflow_dispatch:
     inputs:
       mac_runner:
-        description: "Runner for the macOS job: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        description: "Runner for the macOS jobs: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
         type: choice
         options:
           - macvm
@@ -37,7 +37,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # First, so that a bad certificate or notarization key stops the run before
+  # anything is built or drafted.
+  check-signing:
+    name: Check the signing key
+    runs-on: ${{ inputs.mac_runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Import the Developer ID certificate and the notarization key
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: ci/gha/import-signing-key.sh
+
+      - name: Check them with Apple
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          scripts/sign-macos-app.sh --check \
+            --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$ASC_API_KEY_ID" \
+            --issuer "$ASC_API_ISSUER_ID"
+
+      - name: Remove the signing key
+        if: always()
+        run: ci/gha/import-signing-key.sh remove
+
   setup:
+    needs: check-signing
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -124,9 +159,9 @@ jobs:
 
   build:
     needs: setup
-    name: Build unsigned iOS archive, IPA and Mac app
+    name: Build unsigned iOS archive and IPA, and signed Mac app
     runs-on: ${{ inputs.mac_runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -154,10 +189,12 @@ jobs:
         run: ci/ci.sh unsigned
 
       - name: Build the Mac app unsigned (Release)
-        # Also the job CI runs: an Apple Silicon build with code signing off.
+        # Also the job CI runs: an Apple Silicon build with code signing off. It
+        # is signed below, once everything is compiled, so that no build step
+        # runs with the signing key on the machine.
         run: ci/ci.sh macos
 
-      - name: Package and verify unsigned artifacts
+      - name: Check both apps and package the iOS one
         run: |
           set -euo pipefail
           archive_path="$S3PLAYER_CI_BUILD_DIR/s3player-app-ios-unsigned.xcarchive"
@@ -202,14 +239,9 @@ jobs:
             --norsrc --noextattr --noqtn --noacl \
             "$archive_path" \
             "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
-          ditto -c -k --keepParent \
-            --norsrc --noextattr --noqtn --noacl \
-            "$mac_app_path" \
-            "$artifact_dir/s3player-app-macos-unsigned.zip"
 
           unzip -tq "$artifact_dir/s3player-app-unsigned.ipa"
           unzip -tq "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
-          unzip -tq "$artifact_dir/s3player-app-macos-unsigned.zip"
 
           if unzip -Z1 "$artifact_dir/s3player-app-unsigned.ipa" \
             | grep -Eq '(^|/)(__MACOSX|\._)'; then
@@ -217,19 +249,46 @@ jobs:
             exit 1
           fi
 
-          (
-            cd "$artifact_dir"
-            shasum -a 256 \
-              s3player-app-unsigned.ipa \
-              s3player-app-ios-unsigned.xcarchive.zip \
-              s3player-app-macos-unsigned.zip \
-              > SHA256SUMS.txt
-          )
+      - name: Import the Developer ID certificate and the notarization key
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: ci/gha/import-signing-key.sh
 
-      - name: Upload unsigned artifacts
+      - name: Sign, notarize and package the Mac app
+        env:
+          TMPDIR: ${{ runner.temp }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          scripts/sign-macos-app.sh \
+            --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$ASC_API_KEY_ID" \
+            --issuer "$ASC_API_ISSUER_ID" \
+            "$S3PLAYER_CI_BUILD_DIR/DerivedData-macos/Build/Products/Release/s3player-app.app" \
+            "$RUNNER_TEMP/s3player-app-artifacts/s3player-app-macos.zip"
+
+      - name: Remove the signing key
+        if: always()
+        run: ci/gha/import-signing-key.sh remove
+
+      - name: Write the checksums
+        run: |
+          cd "$RUNNER_TEMP/s3player-app-artifacts"
+          shasum -a 256 \
+            s3player-app-unsigned.ipa \
+            s3player-app-ios-unsigned.xcarchive.zip \
+            s3player-app-macos.zip \
+            > SHA256SUMS.txt
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-unsigned
+          name: release-apps
           path: ${{ runner.temp }}/s3player-app-artifacts/
           if-no-files-found: error
           retention-days: 30
