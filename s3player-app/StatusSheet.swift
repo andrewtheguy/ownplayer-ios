@@ -19,6 +19,9 @@ struct StatusSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var snapshot: Snapshot?
     @State private var isRefreshing = false
+    /// Counts presses of Refresh. Each one is a new run of the task that
+    /// takes the snapshot, which ends with the sheet.
+    @State private var refreshCount = 0
 
     private struct Snapshot {
         var serverVersion: String?
@@ -46,14 +49,14 @@ struct StatusSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        Task { await refresh() }
+                        refreshCount += 1
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     .disabled(isRefreshing)
                 }
             }
-            .task { await refresh() }
+            .task(id: refreshCount) { await refresh() }
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 460)
@@ -148,7 +151,9 @@ struct StatusSheet: View {
             do {
                 next.serverVersion = try await client.status().version
             } catch APIError.unauthorized {
-                auth.logout()
+                // Not once the sheet is closed: the sign-in may be another
+                // one by then.
+                if !Task.isCancelled { auth.logout() }
                 return
             } catch {
                 next.serverError = (error as? APIError)?.errorDescription
@@ -162,6 +167,8 @@ struct StatusSheet: View {
         next.connection = await auth.p2pConnection()
         next.lastProgressSyncedAt = playback.lastProgressSyncedAt
         next.pendingProgressCount = playback.pendingProgressCount
+        // A closed sheet's request fails as cancelled, which is not news.
+        guard !Task.isCancelled else { return }
         snapshot = next
     }
 }

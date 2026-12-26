@@ -371,7 +371,7 @@ final class PlaybackController: ObservableObject {
                 completed: true
             )
             discardSupersededPendingProgress(episodeId: episodeId, sentAt: sentAt)
-            noteProgressSynced()
+            noteProgressSynced(by: client)
             completionTick &+= 1
             return true
         } catch APIError.sessionDisplaced {
@@ -753,7 +753,7 @@ final class PlaybackController: ObservableObject {
                 completed: completed
             )
             discardSupersededPendingProgress(episodeId: episode.id, sentAt: sentAt)
-            noteProgressSynced()
+            noteProgressSynced(by: client)
             lastSavedPositionMs = positionMs
             isOffline = false
             if completed { completionTick &+= 1 }
@@ -789,8 +789,11 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    /// The server accepted a progress write just now.
-    private func noteProgressSynced() {
+    /// The server accepted a progress write that `client` sent, just now. A
+    /// write answered after its sign-in ended is not recorded: sign-out has
+    /// cleared the time, and it would come back for the next sign-in to show.
+    private func noteProgressSynced(by client: APIClient) {
+        guard auth.token == client.bearerToken else { return }
         let now = Date()
         lastProgressSyncedAt = now
         UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
@@ -836,7 +839,7 @@ final class PlaybackController: ObservableObject {
                     completed: entry.completed
                 )
                 store.remove(episodeId: entry.episodeId, recordedAtOrBefore: entry.recordedAt)
-                noteProgressSynced()
+                noteProgressSynced(by: client)
                 if entry.completed { completionTick &+= 1 }
             } catch {
                 // Stop flushing on the first failure; we'll retry on the next save.
