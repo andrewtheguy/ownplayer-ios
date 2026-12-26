@@ -221,6 +221,9 @@ final class AuthViewModel: ObservableObject {
     }
 
     func login() async {
+        // The password field's submit is not disabled while signing in, and
+        // two sign-ins at once would share, and stop, one P2P session.
+        guard !isLoggingIn else { return }
         switch mode {
         case .url: await loginWithURL()
         case .p2p: await loginWithP2P()
@@ -332,9 +335,12 @@ final class AuthViewModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 isStartingP2P = false
-                if host == nil {
-                    p2pStartError = error.localizedDescription
-                }
+                // A failed restart leaves no session either: the old one was
+                // stopped to make room, so its address is dead, and another
+                // process could come to listen there. Without a host nothing
+                // is sent, and the Retry screen shows.
+                host = nil
+                p2pStartError = error.localizedDescription
             }
         }
     }
