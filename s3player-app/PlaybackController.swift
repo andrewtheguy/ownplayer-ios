@@ -142,6 +142,7 @@ final class PlaybackController: ObservableObject {
             .dropFirst()
             .sink { [weak self] isPlaying in
                 guard let self else { return }
+                self.auth.playbackChanged(isPlaying: isPlaying)
                 if isPlaying {
                     self.startProgressTimer()
                 } else {

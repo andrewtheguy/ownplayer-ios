@@ -193,7 +193,7 @@ The backend allows exactly one active player session at a time. The app:
 
 - Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`.
 - Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, and the `progress` `POST` and `DELETE`).
-- On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
+- On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout; over P2P the connection to the server is made first, outside that timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
 
@@ -202,7 +202,7 @@ The backend allows exactly one active player session at a time. The app:
 The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust static library from the sibling server repo. Its parts, by responsibility:
 
 - **App entry** — picks the sign-in screen, the launch-time session validation screen, or the main UI from `AuthViewModel` state.
-- **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch); starts the P2P session at launch and again after iOS has suspended the app; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
+- **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch); starts the P2P session at launch and again after the app has sat in the background with nothing playing, where iOS suspends it; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
 - **`P2PCore`** — the wrapper around the Rust core's C interface: starts and stops the P2P session, whose loopback bridge is the host everything else talks to, and tells it when the network changes. Nothing else in the app knows which transport is in use.
 - **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
 - **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.

@@ -52,9 +52,12 @@ final class AuthViewModel: ObservableObject {
     private var p2pServerID: String?
     private var p2pStartTask: Task<Void, Never>?
     #if os(iOS)
-    private var backgroundedAt: Date?
-    /// A shorter stay in the background than this leaves the P2P session as
-    /// it is: iOS does not suspend an app that quickly.
+    private var isInBackground = false
+    /// Since when the app has been in the background with nothing playing,
+    /// which is when iOS may suspend it.
+    private var idleInBackgroundSince: Date?
+    /// A shorter time idle in the background than this leaves the P2P session
+    /// as it is: iOS does not suspend an app that quickly.
     private static let p2pRestartAfterBackground: TimeInterval = 30
     #endif
     /// How long sign-in waits for the server over P2P. A first connection goes
@@ -152,6 +155,12 @@ final class AuthViewModel: ObservableObject {
 
     func validateStoredPlayerSession() async {
         defer { isValidatingPlayerSession = false }
+        if mode == .p2p {
+            // Connecting over P2P can take longer than the validation's own
+            // timeout allows, which is for the server's answer. So it is done
+            // first; when it fails, the request below fails at once and says so.
+            _ = await p2p.waitConnected(timeout: Self.p2pConnectTimeout)
+        }
         guard let client = APIClient(auth: self),
               let playerToken = playerSessionToken else { return }
         do {
@@ -324,13 +333,16 @@ final class AuthViewModel: ObservableObject {
                 guard !Task.isCancelled, p2pServerID == serverID else { return }
                 host = baseURL.absoluteString
                 isStartingP2P = false
-                // Dial now, so the first request does not wait for it. Whether
-                // it works is for the requests themselves to find out.
-                Task { [p2p] in _ = await p2p.waitConnected(timeout: Self.p2pConnectTimeout) }
-                // As at a URL-mode launch: a rehydrated player session is
-                // checked before anything browses or plays.
                 if isFirstStart, playerSessionToken != nil {
+                    // As at a URL-mode launch: a rehydrated player session is
+                    // checked before anything browses or plays. It connects
+                    // first.
                     startLaunchValidation()
+                } else {
+                    // Dial now, so the first request does not wait for it.
+                    // Whether it works is for the requests themselves to find
+                    // out.
+                    Task { [p2p] in _ = await p2p.waitConnected(timeout: Self.p2pConnectTimeout) }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -345,27 +357,49 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
-    /// The app went to the background or came back. A P2P session does not
-    /// survive iOS suspending the app: its sockets are closed under it, the
-    /// bridge's listener included. So after a real stay in the background it
-    /// is started again, unless audio was playing, which keeps the app (and
-    /// the session, which is saving progress) running throughout.
-    func sceneBecameActive(isPlaying: Bool) {
+    /// A P2P session does not survive iOS suspending the app: its sockets are
+    /// closed under it, the bridge's listener included. iOS suspends an app
+    /// that is in the background and plays nothing, so the three calls below
+    /// follow when that is so, and when it ends after a real while (the app
+    /// comes back, or playback is resumed from the lock screen) the session is
+    /// started again. Playing audio keeps the app, and the session, which is
+    /// saving progress, running.
+    func sceneEnteredBackground(isPlaying: Bool) {
         #if os(iOS)
-        defer { backgroundedAt = nil }
-        guard mode == .p2p, isAuthenticated, !isPlaying,
-              let backgroundedAt,
-              Date().timeIntervalSince(backgroundedAt) >= Self.p2pRestartAfterBackground
-        else { return }
-        startP2P()
+        isInBackground = true
+        idleInBackgroundSince = isPlaying ? nil : Date()
         #endif
     }
 
-    func sceneEnteredBackground() {
+    func sceneBecameActive() {
         #if os(iOS)
-        backgroundedAt = Date()
+        isInBackground = false
+        endBackgroundIdle()
         #endif
     }
+
+    /// Playback started or stopped.
+    func playbackChanged(isPlaying: Bool) {
+        #if os(iOS)
+        guard isInBackground else { return }
+        if isPlaying {
+            endBackgroundIdle()
+        } else {
+            idleInBackgroundSince = Date()
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func endBackgroundIdle() {
+        defer { idleInBackgroundSince = nil }
+        guard mode == .p2p, isAuthenticated,
+              let idleInBackgroundSince,
+              Date().timeIntervalSince(idleInBackgroundSince) >= Self.p2pRestartAfterBackground
+        else { return }
+        startP2P()
+    }
+    #endif
 
     /// Exchange the site password for the bearer token, the same request over
     /// a URL and over the P2P bridge. `nil` with `errorMessage` set on failure.
