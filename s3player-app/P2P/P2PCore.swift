@@ -16,8 +16,9 @@ import Network
 /// bearer token. So nothing else in the app knows which transport is in use:
 /// `APIClient` and `AudioDownloader` are given the bridge's address as the host.
 ///
-/// The session's iroh identity is made up each time it starts. The server does
-/// not tell clients apart by it, so there is no key to keep.
+/// A session runs under an iroh key the caller gives it. The server does not
+/// tell clients apart by it, so it is nothing to set up or to guard: the app
+/// makes one for a sign-in and starts every session of that sign-in with it.
 ///
 /// The core's calls block, and only one may run on a session at a time, so
 /// they all go through one serial queue, off the main thread.
@@ -42,10 +43,18 @@ nonisolated final class P2PCore: @unchecked Sendable {
         s3player_p2p_is_endpoint_id(text)
     }
 
-    /// Start a session towards `serverID`, replacing any running one, and
-    /// return the address its bridge listens at. The server is not contacted
+    /// A new key to start sessions with: 64 hex characters.
+    static func generateSecretKey() -> String {
+        // Null only for text with a NUL in it, which hex never has.
+        let text = s3player_p2p_generate_secret_key()!
+        defer { s3player_p2p_free_string(text) }
+        return String(cString: text)
+    }
+
+    /// Start a session towards `serverID` under `secretKey`, replacing any
+    /// running one, and return the address its bridge listens at. The server is not contacted
     /// yet: requests connect on demand, and `waitConnected` does it now.
-    func start(serverID: String) async throws -> URL {
+    func start(serverID: String, secretKey: String) async throws -> URL {
         // The Mac may look the server up on the local network; iOS gives an
         // app no mDNS without a special entitlement, and the core ignores the
         // flag there anyway.
@@ -58,7 +67,7 @@ nonisolated final class P2PCore: @unchecked Sendable {
             self.stopSession()
             s3player_p2p_init_logging()
             var error: UnsafeMutablePointer<CChar>?
-            guard let session = s3player_p2p_start(serverID, mdns, &error) else {
+            guard let session = s3player_p2p_start(serverID, secretKey, mdns, &error) else {
                 let message = error.map { String(cString: $0) } ?? "unknown error"
                 s3player_p2p_free_string(error)
                 return .failure(.start(message))
