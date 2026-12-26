@@ -210,7 +210,7 @@ The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust 
 - **`AudioDownloader`** — downloads an episode's file into the app's cache with the bearer token.
 - **`AudioPlayerViewModel`** — the `AVPlayer` wrapper: prepare/seek/skip, time observation, and the lock-screen / Control Center metadata and remote commands.
 - **Now Playing UI** — a mini bar above every screen and a full-screen sheet, both driven by `PlaybackController`.
-- **Status sheet** — "Status" in the "…" menu: the app's and the server's version, when the server last accepted a progress write from this app (and how many are waiting to be sent), and the connection: the API URL, or over P2P the server's endpoint ID and the iroh connection's paths, direct or through a relay. Each of the three is a snapshot taken when the sheet opens. A button on its section takes that one again without the others (only the version asks the server), and Refresh takes all three.
+- **Status sheet** — "Status" in the "…" menu: the app's and the server's version, when the server last accepted a progress write from this app (and how many are waiting to be sent), and the connection: the API URL, or over P2P the server's endpoint ID and the iroh connection's paths, direct or through a relay. Each of the three is a snapshot taken when the sheet opens. A button on its section takes that one again, and Refresh takes all three. Only the version's button asks the server, and over P2P it reads the paths again afterwards, since a request can open or change the connection; the other two buttons change nothing but their own section.
 
 ## API touched
 

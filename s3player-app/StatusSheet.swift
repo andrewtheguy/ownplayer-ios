@@ -13,7 +13,9 @@ import SwiftUI
 /// Everything shown is a snapshot, and nothing here watches the connection.
 /// The three sections come from three places (the server, this app's own
 /// record of its saves, and the P2P session), so each has a button that takes
-/// its snapshot again without the other two. Refresh takes all three.
+/// its snapshot again, and Refresh takes all three. Reading the saves or the
+/// paths changes nothing else. Asking the server also reads the paths again,
+/// because a request is the one thing here that can change them.
 struct StatusSheet: View {
     @ObservedObject var auth: AuthViewModel
     let playback: PlaybackController
