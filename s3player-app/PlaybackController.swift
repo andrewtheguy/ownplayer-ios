@@ -570,6 +570,14 @@ final class PlaybackController: ObservableObject {
             resumePositionMs = progress.position_ms
             progressFetched = true
             isOffline = false
+            // An offline start (claimSessionAndPlay) is active without a
+            // token, and the server has just answered: playing on would
+            // never claim the session, and would queue progress the server
+            // is there to take. The audio is still prepared, and Start
+            // Playback claims.
+            if auth.playerSessionToken == nil, sessionState == .active {
+                sessionState = .inactive
+            }
         } catch APIError.unauthorized {
             auth.logout()
             phase = .idle
@@ -747,8 +755,10 @@ final class PlaybackController: ObservableObject {
         } catch APIError.transport(let urlError) {
             // No network: if we have the audio on disk and a snapshot, allow
             // local playback without claiming the server session. The user gets
-            // immediate listening; on reconnect, the next saveProgress reveals
-            // any server-side displacement and the existing handler runs.
+            // immediate listening, and progress is queued. Nothing claims the
+            // session when the network comes back while this plays: that waits
+            // for the next claim (another episode, a takeover, a relaunch),
+            // which also sends the queue.
             if let episode = currentEpisode,
                let show = currentShow,
                downloader.cachedFileURL(episodeId: episode.id) != nil {
