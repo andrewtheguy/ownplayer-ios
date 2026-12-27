@@ -299,8 +299,19 @@ final class PlaybackController: ObservableObject {
     /// Start audio, for the app's own Play and for the player's
     /// `onStartRequested`.
     private func requestStart() {
-        guard canControlPlayback, !manualCompletionInFlight, !player.isPlaying else { return }
-        Task { await self.startIfSessionHeld() }
+        guard canControlPlayback, !manualCompletionInFlight, !player.isPlaying,
+              let start = registerPendingStart() else { return }
+        Task { await self.startIfSessionHeld(start) }
+    }
+
+    /// Makes a new start the one that waits, unless one already does. Done
+    /// by the caller before anything is scheduled or awaited: a Pause that
+    /// comes right behind the Play finds the start there to withdraw.
+    private func registerPendingStart() -> UUID? {
+        guard pendingStart == nil else { return nil }
+        let start = UUID()
+        pendingStart = start
+        return start
     }
 
     private func withdrawPendingStart() {
@@ -324,10 +335,8 @@ final class PlaybackController: ObservableObject {
     /// by a Pause, another episode, a completion or sign-out, it starts
     /// nothing: otherwise the answer would start audio after the user had
     /// moved on.
-    private func startIfSessionHeld() async {
-        guard pendingStart == nil else { return }
-        let start = UUID()
-        pendingStart = start
+    private func startIfSessionHeld(_ start: UUID) async {
+        guard pendingStart == start else { return }
         let episodeId = currentEpisode?.id
         // Shown only when the answer takes a moment, so that a quick one
         // does not flash the controls.
@@ -531,8 +540,10 @@ final class PlaybackController: ObservableObject {
         lastSavedPositionMs = -1
         phase = .preparing
         // An offline start is active without a token (claimSessionAndPlay),
-        // and prepares its audio through here: it stays active.
-        let activeOffline = sessionState == .active && isOffline
+        // and prepares its audio through here: it stays active. Only for
+        // that episode: another one may be picked with the network back, and
+        // would then play and queue its progress without ever claiming.
+        let activeOffline = sessionState == .active && isOffline && priorEpisodeId == episode.id
         if sessionState != .displaced, !activeOffline {
             sessionState = auth.playerSessionToken != nil ? .active : .inactive
         }
@@ -664,8 +675,8 @@ final class PlaybackController: ObservableObject {
         let ext = (localURL.lastPathComponent as NSString).pathExtension
         persistSnapshot(downloadedFileExtensionOverride: ext)
 
-        if canControlPlayback, !player.isPlaying {
-            await startIfSessionHeld()
+        if canControlPlayback, !player.isPlaying, let start = registerPendingStart() {
+            await startIfSessionHeld(start)
         }
     }
 
