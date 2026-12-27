@@ -505,10 +505,14 @@ final class PlaybackController: ObservableObject {
             // sink that player.stop() would otherwise schedule for the swap.
             let positionMs = max(0, Int(player.elapsedTime * 1000))
             let durationMs = player.hasDuration ? Int(player.duration * 1000) : nil
+            // With no audio loaded the player's position is 0, not the prior
+            // episode's: right after launch, when the episode comes from the
+            // snapshot, and while it is still downloading.
+            let hasPosition = player.hasLoadedAudio
             stopPlayerForEpisodeSwap()
             // A completed episode keeps its completion: this write carries
             // completed=false and would put it back in Continue listening.
-            if !replayConfirmNeeded {
+            if hasPosition, !replayConfirmNeeded {
                 await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
             }
             if Task.isCancelled { return }
@@ -526,7 +530,10 @@ final class PlaybackController: ObservableObject {
         resumePositionMs = 0
         lastSavedPositionMs = -1
         phase = .preparing
-        if sessionState != .displaced {
+        // An offline start is active without a token (claimSessionAndPlay),
+        // and prepares its audio through here: it stays active.
+        let activeOffline = sessionState == .active && isOffline
+        if sessionState != .displaced, !activeOffline {
             sessionState = auth.playerSessionToken != nil ? .active : .inactive
         }
         isExpanded = true
@@ -597,6 +604,9 @@ final class PlaybackController: ObservableObject {
             return
         }
 
+        // A file already on disk is returned without a request, which says
+        // nothing about the network.
+        let wasCached = downloader.cachedFileURL(episodeId: episode.id) != nil
         let localURL: URL
         do {
             phase = .downloading(0)
@@ -608,7 +618,9 @@ final class PlaybackController: ObservableObject {
                 guard let self else { return }
                 self.phase = .downloading(fraction)
             }
-            isOffline = false
+            if !wasCached {
+                isOffline = false
+            }
         } catch AudioDownloader.DownloadError.cancelled {
             return
         } catch AudioDownloader.DownloadError.unauthorized {
