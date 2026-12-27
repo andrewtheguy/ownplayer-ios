@@ -415,6 +415,7 @@ struct StationsView: View {
             guard let client = APIClient(auth: auth) else { return }
             do {
                 try await client.deleteProgress(episodeId: episode.id, playerToken: playerToken)
+                playback.forgetPendingProgress(episodeId: episode.id)
                 if case .loaded(let current) = inProgressState {
                     inProgressState = .loaded(current.filter { $0.id != episode.id })
                 }
