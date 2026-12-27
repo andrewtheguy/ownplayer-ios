@@ -8,7 +8,8 @@ import SwiftUI
 /// What this app is running and how it reaches the server, for telling what
 /// is wrong when something is: the versions on both ends, when the server
 /// last took a playback position from here, and the connection. Over P2P that
-/// is the iroh connection's paths, direct or through a relay.
+/// is how long the iroh connection has been up, or how long the one before
+/// was while there is none, and its paths, direct or through a relay.
 ///
 /// Everything shown is a snapshot, and nothing here watches the connection.
 /// The three sections come from three places (the server, this app's own
@@ -142,6 +143,13 @@ struct StatusSheet: View {
                 ValueRow(title: "Server endpoint ID", value: auth.p2pServerID ?? "None")
                 LabeledContent("State", value: stateText)
                 if let p2p = connection?.p2p {
+                    // The previous connection's time only while there is no
+                    // connection to show the time of.
+                    if let connectedFor = p2p.connectedFor {
+                        LabeledContent("Connected for", value: durationText(connectedFor))
+                    } else if let previous = p2p.previousConnectedFor {
+                        LabeledContent("Previous connection", value: durationText(previous))
+                    }
                     if p2p.paths.isEmpty {
                         Text("No path. The app connects when it next sends a request.")
                             .font(.footnote)
@@ -166,6 +174,14 @@ struct StatusSheet: View {
 
     private var takenAtText: String {
         connection?.takenAt.formatted(date: .omitted, time: .standard) ?? "…"
+    }
+
+    /// "2h 5m 9s", to the second: as of the snapshot, it does not count on.
+    private func durationText(_ duration: Duration) -> String {
+        duration.formatted(.units(
+            allowed: [.days, .hours, .minutes, .seconds],
+            width: .narrow
+        ))
     }
 
     private var stateText: String {
