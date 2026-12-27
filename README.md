@@ -1,4 +1,4 @@
-# s3player-app
+# s3player-apple
 
 A SwiftUI iOS/macOS client for the [s3player](https://github.com/andrewtheguy/s3player) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback.
 
@@ -143,7 +143,7 @@ It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already 
 | `ASC_API_KEY_ID` | the key's ID, the `XXXX` of the file name |
 | `ASC_API_ISSUER_ID` | the issuer UUID shown above the keys in App Store Connect |
 
-Set each with `gh secret set <NAME> --org andrewtheguy --repos s3player-app` (`base64 < <file> | gh secret set …` for the two files). `--repos` replaces the list of repositories that can read the secret, so name them all.
+Set each with `gh secret set <NAME> --org andrewtheguy --repos s3player-apple` (`base64 < <file> | gh secret set …` for the two files). `--repos` replaces the list of repositories that can read the secret, so name them all.
 
 To sign on a Mac whose login keychain holds the certificate, from a desktop session (over ssh the login keychain is locked):
 
