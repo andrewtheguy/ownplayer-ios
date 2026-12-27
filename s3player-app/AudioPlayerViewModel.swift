@@ -167,6 +167,8 @@ final class AudioPlayerViewModel: ObservableObject {
         // it, leaving the previous chapter shown as the current one.
         let targetTime = CMTime(seconds: min(max(seconds, 0), duration), preferredTimescale: 1000)
 
+        // At once, not when the seek is done: the caller saves this position.
+        elapsedTime = targetTime.seconds
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedTime = targetTime.seconds
@@ -179,6 +181,7 @@ final class AudioPlayerViewModel: ObservableObject {
         guard hasDuration, let player else { return }
         let target = max(0, min(duration - 0.5, elapsedTime + seconds))
         let targetTime = CMTime(seconds: target, preferredTimescale: 600)
+        elapsedTime = targetTime.seconds
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedTime = targetTime.seconds
