@@ -70,9 +70,7 @@ struct NowPlayingSheet: View {
                 .padding(24)
             }
             .navigationTitle(controller.currentShow?.name ?? "Now Playing")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -806,10 +804,6 @@ struct NowPlayingSheet: View {
     }
 
     private var groupedBackground: Color {
-        #if os(macOS)
-        Color(NSColor.windowBackgroundColor)
-        #else
         Color(.systemGroupedBackground)
-        #endif
     }
 }

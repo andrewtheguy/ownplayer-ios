@@ -17,7 +17,6 @@ struct IconImage: Encodable {
     let filename: String
     let idiom: String
     let platform: String?
-    let scale: String?
     let size: String
 }
 
@@ -31,33 +30,12 @@ struct Info: Encodable {
     let version: Int
 }
 
-struct MacIconSpec {
-    let filename: String
-    let size: String
-    let scale: String
-    let pixels: Int
-}
-
-let macIcons = [
-    MacIconSpec(filename: "mac-icon-16.png", size: "16x16", scale: "1x", pixels: 16),
-    MacIconSpec(filename: "mac-icon-16@2x.png", size: "16x16", scale: "2x", pixels: 32),
-    MacIconSpec(filename: "mac-icon-32.png", size: "32x32", scale: "1x", pixels: 32),
-    MacIconSpec(filename: "mac-icon-32@2x.png", size: "32x32", scale: "2x", pixels: 64),
-    MacIconSpec(filename: "mac-icon-128.png", size: "128x128", scale: "1x", pixels: 128),
-    MacIconSpec(filename: "mac-icon-128@2x.png", size: "128x128", scale: "2x", pixels: 256),
-    MacIconSpec(filename: "mac-icon-256.png", size: "256x256", scale: "1x", pixels: 256),
-    MacIconSpec(filename: "mac-icon-256@2x.png", size: "256x256", scale: "2x", pixels: 512),
-    MacIconSpec(filename: "mac-icon-512.png", size: "512x512", scale: "1x", pixels: 512),
-    MacIconSpec(filename: "mac-icon-512@2x.png", size: "512x512", scale: "2x", pixels: 1024),
-]
-
 extension IconImage {
-    init(filename: String, idiom: String, platform: String? = nil, scale: String? = nil, size: String, appearances: [Appearance]? = nil) {
+    init(filename: String, idiom: String, platform: String? = nil, size: String, appearances: [Appearance]? = nil) {
         self.appearances = appearances
         self.filename = filename
         self.idiom = idiom
         self.platform = platform
-        self.scale = scale
         self.size = size
     }
 }
@@ -273,9 +251,7 @@ func writeContentsJSON() throws {
                 size: "1024x1024",
                 appearances: [Appearance(appearance: "luminosity", value: "tinted")]
             ),
-        ] + macIcons.map { icon in
-            IconImage(filename: icon.filename, idiom: "mac", scale: icon.scale, size: icon.size)
-        },
+        ],
         info: Info(author: "xcode", version: 1)
     )
 
@@ -292,10 +268,6 @@ renderLight(filename: "icon-light.png", size: defaultCanvasSize)
 renderDark()
 renderTinted()
 try renderLightSVG(to: repoRoot.appendingPathComponent("icon.svg"))
-
-for icon in macIcons {
-    renderLight(filename: icon.filename, size: icon.pixels)
-}
 
 try writeContentsJSON()
 print("rendered icons to \(outDir.path)")

@@ -107,19 +107,13 @@ nonisolated final class P2PCore: @unchecked Sendable {
     /// running one, and return the address its bridge listens at. The server is not contacted
     /// yet: requests connect on demand, and `waitConnected` does it now.
     func start(serverID: String, secretKey: String) async throws -> URL {
-        // The Mac may look the server up on the local network; iOS gives an
-        // app no mDNS without a special entitlement, and the core ignores the
-        // flag there anyway.
-        #if os(macOS)
-        let mdns = true
-        #else
-        let mdns = false
-        #endif
         let port: Result<UInt16, Failure> = await run {
             self.stopSession()
             s3player_p2p_init_logging()
             var error: UnsafeMutablePointer<CChar>?
-            guard let session = s3player_p2p_start(serverID, secretKey, mdns, &error) else {
+            // No mDNS: iOS gives an app none without a special entitlement,
+            // and the core is built without it there.
+            guard let session = s3player_p2p_start(serverID, secretKey, false, &error) else {
                 let message = error.map { String(cString: $0) } ?? "unknown error"
                 s3player_p2p_free_string(error)
                 return .failure(.start(message))

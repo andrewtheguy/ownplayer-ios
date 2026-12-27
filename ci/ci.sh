@@ -8,14 +8,13 @@
 # Everything here runs on the machine you type it on and needs no physical
 # device, so it works in a macOS VM too. From a Linux checkout,
 # scripts/mac-ci.sh pushes the working tree to the Mac build host and runs
-# this there. On GitHub, .github/workflows/ci.yml (manual) runs the simulator,
-# macos and unsigned jobs of this same script.
+# this there. On GitHub, .github/workflows/ci.yml (manual) runs the simulator
+# and unsigned jobs of this same script.
 #
 # Jobs:
 #   simulator  Debug build for the iOS Simulator (generic destination: needs
 #              no particular simulator installed)
 #   smoke      boot a simulator, install the build, launch it, check it stays up
-#   macos      Release build of the native Mac app (compile check, unsigned)
 #   unsigned   Release iOS device archive with signing off, plus assertions on
 #              the archived bundle
 #   device     signed Debug device-slice .app — what scripts/run-device-ios.sh
@@ -26,7 +25,7 @@
 #
 # `device` is not in the default set: it signs, so it only works on a host
 # holding the team's signing key, and the default set has to run anywhere.
-# Nor is `core`: it compiles Rust for three targets, which is minutes, and
+# Nor is `core`: it compiles Rust for two targets, which is minutes, and
 # only matters while ../s3player's crates/s3player-p2p is changing. Name it
 # first: `ci/ci.sh core simulator smoke`.
 #
@@ -42,8 +41,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ALL_JOBS=(simulator smoke macos unsigned device core)
-DEFAULT_JOBS=(simulator smoke macos unsigned)
+ALL_JOBS=(simulator smoke unsigned device core)
+DEFAULT_JOBS=(simulator smoke unsigned)
 
 PROJECT=s3player-app.xcodeproj
 SCHEME=s3player-app
@@ -54,7 +53,6 @@ RELEASE_BUNDLE_ID=andrewtheguy.s3player.s3player-app
 SIM_NAME=${S3PLAYER_CI_SIM:-iPhone 17}
 BUILD_DIR=${S3PLAYER_CI_BUILD_DIR:-build/ci}
 DERIVED_SIM=$BUILD_DIR/DerivedData-sim
-DERIVED_MACOS=$BUILD_DIR/DerivedData-macos
 DERIVED_DEVICE=$BUILD_DIR/DerivedData-device
 ARCHIVE=$BUILD_DIR/s3player-app-ios-unsigned.xcarchive
 
@@ -155,25 +153,6 @@ job_smoke() {
     esac
     info 'still running after 5s'
     xcrun simctl terminate "$SIM_NAME" "$bundle_id" >/dev/null 2>&1 || true
-}
-
-# The Mac app shares every source file with the iOS one, so this is the only
-# job that exercises the macOS SDK and `#if os(macOS)` paths.
-job_macos() {
-    step 'macOS release build'
-    generate
-    xcodebuild build \
-        -project "$PROJECT" \
-        -scheme "$SCHEME" \
-        -configuration Release \
-        -destination 'generic/platform=macOS' \
-        -sdk macosx \
-        -derivedDataPath "$DERIVED_MACOS" \
-        CODE_SIGNING_ALLOWED=NO \
-        CODE_SIGNING_REQUIRED=NO \
-        DEVELOPMENT_TEAM=
-    [ -d "$DERIVED_MACOS/Build/Products/Release/$APP" ] \
-        || die "build did not produce $DERIVED_MACOS/Build/Products/Release/$APP"
 }
 
 # scripts/create-archive-ios.sh without the signing and the .ipa export, which

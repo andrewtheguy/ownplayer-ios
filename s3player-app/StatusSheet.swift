@@ -58,9 +58,7 @@ struct StatusSheet: View {
                 connectionSection
             }
             .navigationTitle("Status")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -80,11 +78,7 @@ struct StatusSheet: View {
             .task(id: connectionRefreshes) { await readConnection() }
             .onAppear { readProgress() }
         }
-        #if os(macOS)
-        .frame(minWidth: 480, minHeight: 460)
-        #else
         .presentationDetents([.large])
-        #endif
     }
 
     private var versionSection: some View {
@@ -165,8 +159,6 @@ struct StatusSheet: View {
                     connectionRefreshes += 1
                 }
             } footer: {
-                // Short enough for one line on the Mac, where a footer does
-                // not wrap.
                 Text("Taken at \(takenAtText). Direct is peer-to-peer; Relay is an iroh relay.")
             }
         }
@@ -244,7 +236,7 @@ struct StatusSheet: View {
 /// A section's title with a button that takes that section's snapshot again.
 private struct SectionHeader: View {
     let title: String
-    /// What the button does, for VoiceOver and the Mac's tooltip.
+    /// What the button does, for VoiceOver.
     let refreshLabel: String
     let refresh: () -> Void
 
@@ -257,7 +249,6 @@ private struct SectionHeader: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(refreshLabel)
-            .help(refreshLabel)
         }
     }
 }
@@ -304,12 +295,7 @@ private struct ValueRow: View {
     }
 
     private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
         UIPasteboard.general.string = text
-        #endif
     }
 }
 

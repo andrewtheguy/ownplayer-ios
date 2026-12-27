@@ -64,7 +64,6 @@ final class AuthViewModel: ObservableObject {
     /// The endpoint ID of the signed-in P2P session.
     private(set) var p2pServerID: String?
     private var p2pStartTask: Task<Void, Never>?
-    #if os(iOS)
     private var isInBackground = false
     /// Since when the app has been in the background with nothing playing,
     /// which is when iOS may suspend it.
@@ -72,7 +71,6 @@ final class AuthViewModel: ObservableObject {
     /// A shorter time idle in the background than this leaves the P2P session
     /// as it is: iOS does not suspend an app that quickly.
     private static let p2pRestartAfterBackground: TimeInterval = 30
-    #endif
     /// How long sign-in waits for the server over P2P. A first connection goes
     /// through address lookup and a relay, which takes a few seconds.
     private static let p2pConnectTimeout: TimeInterval = 20
@@ -265,11 +263,9 @@ final class AuthViewModel: ObservableObject {
     /// and stop a few seconds in, at the first progress write.
     func checkPlayerSession(beforePlayback: Bool = false) async -> PlayerSessionCheck {
         guard playerSessionToken != nil else { return .unknown }
-        #if os(iOS)
         if beforePlayback {
             restartP2PBeforePlayback()
         }
-        #endif
         // A P2P session that is being started has no address to ask at yet,
         // or one that is about to change.
         _ = await p2pStartTask?.value
@@ -465,17 +461,13 @@ final class AuthViewModel: ObservableObject {
     /// started again. Playing audio keeps the app, and the session, which is
     /// saving progress, running.
     func sceneEnteredBackground(isPlaying: Bool) {
-        #if os(iOS)
         isInBackground = true
         idleInBackgroundSince = isPlaying ? nil : Date()
-        #endif
     }
 
     func sceneBecameActive() {
-        #if os(iOS)
         isInBackground = false
         endBackgroundIdle()
-        #endif
         // Another device may have taken playback over while the app was away,
         // and iOS stops the heartbeat with the app. Asked now, the player
         // offers Take Over before anything is played.
@@ -484,17 +476,14 @@ final class AuthViewModel: ObservableObject {
 
     /// Playback started or stopped.
     func playbackChanged(isPlaying: Bool) {
-        #if os(iOS)
         guard isInBackground else { return }
         if isPlaying {
             endBackgroundIdle()
         } else {
             idleInBackgroundSince = Date()
         }
-        #endif
     }
 
-    #if os(iOS)
     /// Whether the app has been idle in the background for long enough that
     /// iOS may have suspended it, and closed the P2P session's sockets.
     private var p2pNeedsRestart: Bool {
@@ -517,7 +506,6 @@ final class AuthViewModel: ObservableObject {
         startP2P()
         idleInBackgroundSince = Date()
     }
-    #endif
 
     /// Exchange the site password for the bearer token, the same request over
     /// a URL and over the P2P bridge. `nil` with `errorMessage` set on failure.

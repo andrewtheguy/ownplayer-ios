@@ -26,9 +26,7 @@ struct EpisodeDetailView: View {
             chapterSummariesSection
         }
         .navigationTitle("Episode")
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        #endif
         .appToolbar(auth: auth)
         .task(id: route.episode.id) {
             await load()

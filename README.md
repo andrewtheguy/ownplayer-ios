@@ -1,12 +1,12 @@
 # s3player-apple
 
-A SwiftUI iOS/macOS client for the [s3player](https://github.com/andrewtheguy/s3player) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback.
+A SwiftUI iOS client for the [s3player](https://github.com/andrewtheguy/s3player) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback. The desktop app, for macOS and Windows, lives in the s3player repository.
 
 The native app mirrors the web frontend's UX (Stations → Shows → Year/Month → Episodes → Player) with iOS-native niceties: lock-screen Now Playing, background audio, single-active-session playback with takeover, and resume on entry.
 
 ## Requirements
 
-- Xcode 26.x on Apple Silicon (deployment target iOS 18.4 / macOS 15.4).
+- Xcode 26.x on Apple Silicon (deployment target iOS 18.4).
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`.
 - A reachable s3player backend (e.g. `https://s3player.local.168234.xyz` or a local `http://localhost:47653`), or one running with P2P enabled, which needs no URL (see [Sign-in](#sign-in)).
 - The site password configured on that backend.
@@ -30,7 +30,7 @@ The helper scripts that wrap shared tooling (`scripts/create-archive-ios.sh`, `r
    # edit Developer.local.xcconfig and set DEVELOPMENT_TEAM = <YOUR_TEAM_ID>
    ```
 
-   The committed `Developer.xcconfig` (wired via `configFiles` in `project.yml`) `#include?`s it, so Xcode and `xcodebuild` sign automatically. The Simulator and the Mac app also run without a team.
+   The committed `Developer.xcconfig` (wired via `configFiles` in `project.yml`) `#include?`s it, so Xcode and `xcodebuild` sign automatically. The Simulator also runs without a team.
 
 Find your Team ID in **Xcode → Settings → Accounts → (your account) → manage Certificates / team list**, or on [developer.apple.com](https://developer.apple.com/account) under Membership Details. If you already have an Apple-issued signing cert in your keychain, this also prints the team ID and name:
 
@@ -44,7 +44,7 @@ security find-certificate -a -c "Apple Development" -p \
 
 Open `s3player-app.xcodeproj` and either:
 
-- **Simulator / Mac:** select the destination, press ▶.
+- **Simulator:** select the destination, press ▶.
 - **Physical iPad/iPhone:** plug the device in, select it as the destination, ▶. Personal-team dev installs expire after 7 days; re-run to refresh.
 
 Debug and Release are separate apps that install side by side: a Debug build has its own bundle id (`…s3player-app.debug`) and a "DEV" ribbon on its icon.
@@ -85,7 +85,7 @@ To compile only (no install/launch), drop the last four lines and use `-destinat
 `ci/ci.sh` checks the working tree on a Mac (a macOS VM works: nothing in the default set needs a device or a signing key):
 
 ```sh
-ci/ci.sh                # simulator, smoke, macos, unsigned
+ci/ci.sh                # simulator, smoke, unsigned
 ci/ci.sh --list
 ci/ci.sh device         # opt-in: signed device build
 ```
@@ -94,7 +94,6 @@ ci/ci.sh device         # opt-in: signed device build
 | --- | --- | --- |
 | `simulator` | Debug build for the iOS Simulator (generic destination, so no particular simulator has to be installed) | Yes |
 | `smoke` | Installs the simulator build, launches it and checks it is still running after 5s | Yes |
-| `macos` | Unsigned Release build of the native Mac app | Yes |
 | `unsigned` | Unsigned Release iOS archive: no signature or profile, the Release bundle id, and the background audio mode in `Info.plist` | Yes |
 | `device` | Signed Debug device build and signature verification (needs `Developer.local.xcconfig` or `S3PLAYER_CI_TEAM`) | No |
 | `core` | Builds the P2P core from the sibling `../s3player` working tree and makes the jobs named after it link that build | No |
@@ -105,7 +104,7 @@ From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree, t
 
 ### On GitHub
 
-The **CI (Manual)** workflow (`.github/workflows/ci.yml`) runs the `simulator`, `macos` and `unsigned` jobs of the same script on a commit. It is manual only — nothing runs on push or on a pull request. Start it from the repository's Actions tab, or:
+The **CI (Manual)** workflow (`.github/workflows/ci.yml`) runs the `simulator` and `unsigned` jobs of the same script on a commit. It is manual only — nothing runs on push or on a pull request. Start it from the repository's Actions tab, or:
 
 ```sh
 gh workflow run ci.yml                              # on main, self-hosted macvm runners
@@ -126,39 +125,11 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    gh workflow run release.yml -f mac_runner=macos-latest
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the Mac app as a signed and notarized disk image (`s3player-app-macos.dmg`), the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `macos` and `unsigned` CI jobs build and check.
-
-- **iOS:** sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
-- **macOS:** for Apple Silicon Macs. Open the disk image and drag `s3player-app.app` onto the Applications folder in it. To build it yourself instead, use `scripts/create-archive-macos.sh`.
-
-### Signing the Mac app
-
-`scripts/create-dmg-macos.sh` signs the app the `macos` job builds with an Apple **Developer ID** and packages it as a drag-to-Applications disk image. Both are notarized by Apple and stapled, so a downloaded copy opens without a Gatekeeper warning. The release workflow reads these secrets of the `andrewtheguy` GitHub organization, which this repository is given access to. Its first job imports the certificate and has Apple check the API key, so a missing or wrong one stops the run before anything is built:
-
-| Secret | Value |
-| --- | --- |
-| `DEVELOPER_ID_CERT_P12` | base64 of the Developer ID Application identity, exported from Keychain Access as a `.p12` **with its private key** |
-| `DEVELOPER_ID_CERT_PASSWORD` | the password given to that export |
-| `ASC_API_KEY_P8` | base64 of the App Store Connect API key's `AuthKey_XXXX.p8` |
-| `ASC_API_KEY_ID` | the key's ID, the `XXXX` of the file name |
-| `ASC_API_ISSUER_ID` | the issuer UUID shown above the keys in App Store Connect |
-
-Set each with `gh secret set <NAME> --org andrewtheguy --repos s3player-apple` (`base64 < <file> | gh secret set …` for the two files). `--repos` replaces the list of repositories that can read the secret, so name them all.
-
-To sign on a Mac whose login keychain holds the certificate, from a desktop session (over ssh the login keychain is locked):
-
-```sh
-ci/ci.sh macos
-scripts/create-dmg-macos.sh --notary-profile <PROFILE> \
-  build/ci/DerivedData-macos/Build/Products/Release/s3player-app.app \
-  build/s3player-app-macos.dmg
-```
-
-`--skip-notarize` signs only, and `--help` explains the notarytool profile.
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `unsigned` CI job builds and checks. Sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
 
 ## P2P core
 
-P2P sign-in is carried by a Rust library, the crate `crates/s3player-p2p` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. It is built for Apple Silicon only, so the Mac app and simulator builds are arm64.
+P2P sign-in is carried by a Rust library, the crate `crates/s3player-p2p` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. It is built for Apple Silicon only, so the simulator build is arm64.
 
 - **Pinned release (default).** The package downloads `libs3player-apple.xcframework.zip` from an s3player release, by URL and checksum. `scripts/bump-xcframework.sh [tag]` moves the pin (and `S3PLAYER_CORE_VERSION` in `project.yml`) to a release, the latest when no tag is given.
 - **Local build.** To try an unreleased core, build it in the sibling checkout and generate and build with `S3PLAYER_LOCAL_XCFRAMEWORK=1`. The choice is made when the project is generated, so set it for both:
@@ -180,7 +151,7 @@ The first screen offers two ways to reach the server, and asks for the site pass
 
 The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
 
-Over P2P the API is the same one: requests go to a bridge inside the app at `http://127.0.0.1:<port>`, which carries them to the server. The Mac app also looks for the server on the local network (the system asks for local network access once); iOS allows an app that only with a special entitlement, so there the server is always found through the public address lookup.
+Over P2P the API is the same one: requests go to a bridge inside the app at `http://127.0.0.1:<port>`, which carries them to the server. The server is always found through the public address lookup: iOS allows an app to look on the local network over mDNS only with a special entitlement. A server on the same network is still connected to directly, for which the system asks for local network access once.
 
 The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of the home list.
 
@@ -293,23 +264,3 @@ xcrun devicectl device install app --device <IDENTIFIER> ./build/export/s3player
 ```
 
 Or over the air, with no paired Mac: `scripts/serve-ipa-ota.sh` serves the exported `.ipa` through a temporary HTTPS tunnel and prints an `itms-services://` link and QR code to open on the phone (the signing profile must still cover the device; see `--help`).
-
-### macOS
-
-Use the convenience script instead of archiving from Xcode (`Product → Archive`) manually:
-
-```sh
-scripts/create-archive-macos.sh
-```
-
-This regenerates the project and writes a macOS archive to `./build/s3player-app-macos.xcarchive` using `-destination 'generic/platform=macOS'` and `-sdk macosx`. Same flags/env overrides as the iOS script (`--team-id`, `--archive-path`, `--configuration`, `--allow-provisioning-updates`, `--no-generate`).
-
-Unlike the iOS archive, it needs no Apple Developer team. Without one (no `Developer.local.xcconfig`, no `--team-id`) the app is ad-hoc signed — Xcode's "Sign to Run Locally" — which runs on this Mac and on any other Apple Silicon Mac it is copied to. With a team it is signed with that team's development identity; `--adhoc` skips that even when a team is configured, e.g. over ssh, where the login keychain is not available.
-
-Install the resulting `.app` into `/Applications` via Finder. Reveal it:
-
-```sh
-open ./build/s3player-app-macos.xcarchive/Products/Applications/
-```
-
-Then drag `s3player-app.app` onto `/Applications` in the Finder sidebar. If a previous version is already installed, quit it first and choose **Replace** when prompted.

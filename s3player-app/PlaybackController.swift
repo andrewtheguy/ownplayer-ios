@@ -7,9 +7,7 @@
 
 import Combine
 import Foundation
-#if os(iOS)
 import UIKit
-#endif
 
 enum SessionState {
     case inactive
@@ -357,7 +355,6 @@ final class PlaybackController: ObservableObject {
             self.isConfirmingSession = true
         }
         defer { indicator.cancel() }
-        #if os(iOS)
         // From the lock screen the app may be in the background, where iOS
         // suspends one that plays nothing: keep it running for the check.
         let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "session-check")
@@ -366,7 +363,6 @@ final class PlaybackController: ObservableObject {
                 UIApplication.shared.endBackgroundTask(backgroundTask)
             }
         }
-        #endif
 
         let check = await auth.checkPlayerSession(beforePlayback: true)
         // Withdrawn while waiting. A start asked for since is another one,

@@ -16,8 +16,8 @@ struct s3player_appApp: App {
     init() {
         let auth = AuthViewModel()
         _auth = StateObject(wrappedValue: auth)
-        // Owned at App scope so closing the only window on macOS does not
-        // deallocate the AVPlayer and stop background audio.
+        // Owned at App scope so that closing the app's window (an iPad can)
+        // does not deallocate the AVPlayer and stop background audio.
         _playback = StateObject(wrappedValue: PlaybackController(auth: auth))
     }
 
@@ -45,9 +45,6 @@ struct s3player_appApp: App {
                 }
             }
         }
-        #if os(macOS)
-        .defaultSize(width: 900, height: 900)
-        #endif
     }
 }
 

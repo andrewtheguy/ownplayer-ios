@@ -651,9 +651,5 @@ private func lastPlayedDate(for entry: RecentEpisode) -> Date {
 }
 
 private var railCardBackground: Color {
-    #if os(macOS)
-    Color(NSColor.controlBackgroundColor)
-    #else
     Color(.secondarySystemGroupedBackground)
-    #endif
 }

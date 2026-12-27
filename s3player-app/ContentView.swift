@@ -91,9 +91,7 @@ struct ContentView: View {
         .sheet(isPresented: $playback.isExpanded) {
             NowPlayingSheet(controller: playback)
                 .environmentObject(navigation)
-                #if os(iOS)
                 .presentationDetents([.large])
-                #endif
         }
     }
 }

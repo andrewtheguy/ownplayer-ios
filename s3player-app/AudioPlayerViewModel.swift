@@ -224,7 +224,6 @@ final class AudioPlayerViewModel: ObservableObject {
     }
 
     private func configureAudioSession() -> Bool {
-        #if os(iOS)
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
@@ -233,9 +232,6 @@ final class AudioPlayerViewModel: ObservableObject {
             statusMessage = "Audio session setup failed: \(error.localizedDescription)"
             return false
         }
-        #else
-        return true
-        #endif
     }
 
     private func observe(item: AVPlayerItem) {
@@ -438,7 +434,6 @@ final class AudioPlayerViewModel: ObservableObject {
     // stays true (UI stuck "playing") and playback never resumes when the call
     // ends. Registered once; the session notification is global, not per-item.
     private func configureInterruptionObserverIfNeeded() {
-        #if os(iOS)
         guard interruptionObserver == nil else { return }
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -458,10 +453,8 @@ final class AudioPlayerViewModel: ObservableObject {
                 self?.handleInterruption(type: type, options: options)
             }
         }
-        #endif
     }
 
-    #if os(iOS)
     private func handleInterruption(
         type: AVAudioSession.InterruptionType,
         options: AVAudioSession.InterruptionOptions
@@ -500,7 +493,6 @@ final class AudioPlayerViewModel: ObservableObject {
         }
         onStartRequested()
     }
-    #endif
 
     nonisolated private func handleRemotePlay() -> MPRemoteCommandHandlerStatus {
         Task { @MainActor [weak self] in

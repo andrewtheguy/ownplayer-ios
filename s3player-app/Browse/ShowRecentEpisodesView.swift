@@ -18,9 +18,7 @@ struct ShowRecentEpisodesView: View {
     var body: some View {
         contentView
             .navigationTitle(loadedShowName ?? fallbackName)
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .task {
                 await load()
                 didInitialLoad = true
