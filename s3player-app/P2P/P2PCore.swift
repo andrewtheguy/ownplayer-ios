@@ -33,8 +33,9 @@ nonisolated final class P2PCore: @unchecked Sendable {
         }
     }
 
-    /// Where the session's connection stands and how it reaches the server,
-    /// at one moment: the core's `s3player_p2p_connection`.
+    /// Where the session's connection stands, how long it has been up and
+    /// how it reaches the server, at one moment: the core's
+    /// `s3player_p2p_connection`.
     nonisolated struct Connection: Decodable, Sendable {
         nonisolated enum State: String, Decodable, Sendable {
             case connecting, connected, unreachable
@@ -57,8 +58,31 @@ nonisolated final class P2PCore: @unchecked Sendable {
         }
 
         let state: State
+        /// How long the connection has been up; nil unless connected.
+        let connectedFor: Duration?
+        /// How long the last connection that ended was up, from when it was
+        /// made to when it closed; nil when none has ended in this session.
+        /// A session started again knows nothing of the one before it.
+        let previousConnectedFor: Duration?
         /// Every open path; empty unless connected.
         let paths: [Path]
+
+        private enum CodingKeys: String, CodingKey {
+            case state, paths
+            case connectedMilliseconds = "connected_ms"
+            case previousConnectedMilliseconds = "previous_connected_ms"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            state = try container.decode(State.self, forKey: .state)
+            paths = try container.decode([Path].self, forKey: .paths)
+            let milliseconds = { (key: CodingKeys) in
+                try container.decode(Int64?.self, forKey: key).map(Duration.milliseconds)
+            }
+            connectedFor = try milliseconds(.connectedMilliseconds)
+            previousConnectedFor = try milliseconds(.previousConnectedMilliseconds)
+        }
     }
 
     /// Everything below is touched on this queue only.
