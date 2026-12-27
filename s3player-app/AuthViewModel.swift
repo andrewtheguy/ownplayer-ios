@@ -25,6 +25,19 @@ enum ConnectionMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the server said when asked whether this app still holds the player
+/// session.
+enum PlayerSessionCheck {
+    /// This app holds it.
+    case held
+    /// Another device claimed it. The token is gone by the time this is
+    /// returned.
+    case displaced
+    /// Nothing was learned: there is no token to ask about, the server gave
+    /// no answer in time, or the launch validation is asking already.
+    case unknown
+}
+
 @MainActor
 final class AuthViewModel: ObservableObject {
     /// The mode the sign-in screen shows, and the one a session was made in.
@@ -67,8 +80,14 @@ final class AuthViewModel: ObservableObject {
     private var launchValidationTask: Task<Void, Never>?
     private static let heartbeatInterval: UInt64 = 30 * 1_000_000_000
     private static let launchValidateTimeout: UInt64 = 8 * 1_000_000_000
+    /// How long `checkPlayerSession` waits for the server's answer. Playback
+    /// waits for that check, and starts anyway when it learns nothing, so
+    /// this is short. Over P2P the request may have to connect first, which
+    /// takes a few seconds through a relay, so it gets longer.
+    private static let sessionCheckTimeout: TimeInterval = 5
+    private static let p2pSessionCheckTimeout: TimeInterval = 10
 
-    private struct LaunchValidateTimedOut: Error {}
+    private struct ValidateTimedOut: Error {}
 
     private enum Keys {
         static let mode = "auth.mode"
@@ -180,19 +199,13 @@ final class AuthViewModel: ObservableObject {
         guard let client = APIClient(auth: self),
               let playerToken = playerSessionToken else { return }
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    try await client.validateSession(playerToken: playerToken)
-                }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: Self.launchValidateTimeout)
-                    throw LaunchValidateTimedOut()
-                }
-                try await group.next()
-                group.cancelAll()
-            }
+            try await Self.validate(
+                playerToken,
+                with: client,
+                timeout: Self.launchValidateTimeout
+            )
             playerSessionValidationError = nil
-        } catch is LaunchValidateTimedOut {
+        } catch is ValidateTimedOut {
             playerSessionValidationError = "The server didn't respond in time."
         } catch APIError.sessionDisplaced {
             // Authoritative "stale" signal — clear silently and proceed; no need to prompt.
@@ -210,28 +223,85 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
+    /// Ask the server about `playerToken`, and give up after `timeout`
+    /// nanoseconds with `ValidateTimedOut`.
+    private static func validate(
+        _ playerToken: String,
+        with client: APIClient,
+        timeout: UInt64
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await client.validateSession(playerToken: playerToken)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: timeout)
+                throw ValidateTimedOut()
+            }
+            try await group.next()
+            group.cancelAll()
+        }
+    }
+
     private func startHeartbeat() {
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.heartbeatInterval)
                 if Task.isCancelled { return }
-                await self?.heartbeatValidate()
+                _ = await self?.checkPlayerSession()
             }
         }
     }
 
-    private func heartbeatValidate() async {
+    /// Ask the server whether this app still holds the player session, and
+    /// drop the token when another device has claimed it, which is what
+    /// `PlaybackController` watches for.
+    ///
+    /// The heartbeat asks every 30 seconds. Two moments cannot wait for it,
+    /// because the token may have gone stale while nothing was asking: the app
+    /// coming back to the front, and audio about to start (`beforePlayback`).
+    /// Without them playback would start on a session another device holds,
+    /// and stop a few seconds in, at the first progress write.
+    func checkPlayerSession(beforePlayback: Bool = false) async -> PlayerSessionCheck {
+        guard playerSessionToken != nil else { return .unknown }
+        #if os(iOS)
+        if beforePlayback {
+            restartP2PBeforePlayback()
+        }
+        #endif
+        // A P2P session that is being started has no address to ask at yet,
+        // or one that is about to change.
+        _ = await p2pStartTask?.value
+        // The launch validation asks the same question, and holds the UI back
+        // until it has the answer.
+        guard !isValidatingPlayerSession else { return .unknown }
         guard let client = APIClient(auth: self),
-              let playerToken = playerSessionToken else { return }
+              let playerToken = playerSessionToken else { return .unknown }
+        // Over P2P the request connects on demand, or waits for a connection
+        // that is being made, within the same timeout. `waitConnected` is not
+        // used for it: its calls queue up one behind another, a 20-second
+        // one made after a restart included, and cannot be given up on.
+        let timeout = mode == .p2p ? Self.p2pSessionCheckTimeout : Self.sessionCheckTimeout
         do {
-            try await client.validateSession(playerToken: playerToken)
+            try await Self.validate(
+                playerToken,
+                with: client,
+                timeout: UInt64(timeout * 1_000_000_000)
+            )
+            return .held
         } catch APIError.sessionDisplaced {
+            // The answer is about the token that was sent. A takeover made
+            // here in the meantime holds another one.
+            guard playerSessionToken == playerToken else { return .unknown }
             setPlayerSessionToken(nil)
+            return .displaced
         } catch APIError.unauthorized {
             logout()
+            return .unknown
         } catch {
-            // Transient: keep token; the next tick retries.
+            // Transient: keep the token; the next check asks again.
+            return .unknown
         }
     }
 
@@ -406,6 +476,10 @@ final class AuthViewModel: ObservableObject {
         isInBackground = false
         endBackgroundIdle()
         #endif
+        // Another device may have taken playback over while the app was away,
+        // and iOS stops the heartbeat with the app. Asked now, the player
+        // offers Take Over before anything is played.
+        Task { _ = await self.checkPlayerSession() }
     }
 
     /// Playback started or stopped.
@@ -421,13 +495,27 @@ final class AuthViewModel: ObservableObject {
     }
 
     #if os(iOS)
+    /// Whether the app has been idle in the background for long enough that
+    /// iOS may have suspended it, and closed the P2P session's sockets.
+    private var p2pNeedsRestart: Bool {
+        guard mode == .p2p, isAuthenticated, let idleInBackgroundSince else { return false }
+        return Date().timeIntervalSince(idleInBackgroundSince) >= Self.p2pRestartAfterBackground
+    }
+
     private func endBackgroundIdle() {
         defer { idleInBackgroundSince = nil }
-        guard mode == .p2p, isAuthenticated,
-              let idleInBackgroundSince,
-              Date().timeIntervalSince(idleInBackgroundSince) >= Self.p2pRestartAfterBackground
-        else { return }
+        guard p2pNeedsRestart else { return }
         startP2P()
+    }
+
+    /// Playback asked for from the lock screen waits for the session check,
+    /// which needs a P2P session that works. So the restart cannot wait for
+    /// the audio to start, as `playbackChanged` does. The app is still idle
+    /// in the background until it does start, now with a session that is new.
+    private func restartP2PBeforePlayback() {
+        guard isInBackground, p2pNeedsRestart else { return }
+        startP2P()
+        idleInBackgroundSince = Date()
     }
     #endif
 

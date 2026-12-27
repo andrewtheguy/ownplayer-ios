@@ -399,10 +399,10 @@ struct NowPlayingSheet: View {
                         .disabled(!player.hasDuration)
 
                         Button { controller.togglePlayback() } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: playButtonSymbol)
                                 .font(.title2)
                                 .frame(maxWidth: .infinity)
-                                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                                .accessibilityLabel(playButtonLabel)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
@@ -411,6 +411,7 @@ struct NowPlayingSheet: View {
                             || player.isLoading
                             || controller.replayConfirmNeeded
                             || player.playbackUnsupported
+                            || controller.isConfirmingSession
                         )
 
                         Button { controller.skip(by: 30) } label: {
@@ -425,6 +426,18 @@ struct NowPlayingSheet: View {
                 }
             }
         }
+    }
+
+    /// The hourglass is the one "Connecting…" shows: Play was tapped and
+    /// waits for the server to confirm the player session.
+    private var playButtonSymbol: String {
+        if controller.isConfirmingSession { return "hourglass" }
+        return player.isPlaying ? "pause.fill" : "play.fill"
+    }
+
+    private var playButtonLabel: String {
+        if controller.isConfirmingSession { return "Checking playback session" }
+        return player.isPlaying ? "Pause" : "Play"
     }
 
     @ViewBuilder
