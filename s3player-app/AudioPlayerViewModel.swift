@@ -42,6 +42,11 @@ final class AudioPlayerViewModel: ObservableObject {
     /// (`PlaybackController.requestStart`), and then calls `togglePlayback()`.
     var onStartRequested: () -> Void = {}
 
+    /// Called for a remote Pause that finds nothing playing. A start asked
+    /// for with `onStartRequested` may still be waiting for its answer, and
+    /// the Pause is meant for it.
+    var onPauseWhilePaused: () -> Void = {}
+
     deinit {
         // MPRemoteCommandCenter retains every closure added via addTarget(handler:).
         // Without this cleanup, each PlayerView instance leaks 6 closures into the
@@ -507,7 +512,11 @@ final class AudioPlayerViewModel: ObservableObject {
 
     nonisolated private func handleRemotePause() -> MPRemoteCommandHandlerStatus {
         Task { @MainActor [weak self] in
-            guard let self, let player = self.player, self.isPlaying else { return }
+            guard let self, let player = self.player else { return }
+            guard self.isPlaying else {
+                self.onPauseWhilePaused()
+                return
+            }
             player.pause()
             self.isPlaying = false
             self.statusMessage = "Paused."

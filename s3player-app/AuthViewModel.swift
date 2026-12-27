@@ -80,10 +80,12 @@ final class AuthViewModel: ObservableObject {
     private var launchValidationTask: Task<Void, Never>?
     private static let heartbeatInterval: UInt64 = 30 * 1_000_000_000
     private static let launchValidateTimeout: UInt64 = 8 * 1_000_000_000
-    /// How long `checkPlayerSession` waits for a P2P connection, and then for
-    /// the server's answer. Playback waits for that check, and starts anyway
-    /// when it learns nothing, so this is short.
+    /// How long `checkPlayerSession` waits for the server's answer. Playback
+    /// waits for that check, and starts anyway when it learns nothing, so
+    /// this is short. Over P2P the request may have to connect first, which
+    /// takes a few seconds through a relay, so it gets longer.
     private static let sessionCheckTimeout: TimeInterval = 5
+    private static let p2pSessionCheckTimeout: TimeInterval = 10
 
     private struct ValidateTimedOut: Error {}
 
@@ -274,17 +276,18 @@ final class AuthViewModel: ObservableObject {
         // The launch validation asks the same question, and holds the UI back
         // until it has the answer.
         guard !isValidatingPlayerSession else { return .unknown }
-        if mode == .p2p {
-            // As at launch: connecting is not part of the wait for an answer.
-            _ = await p2p.waitConnected(timeout: Self.sessionCheckTimeout)
-        }
         guard let client = APIClient(auth: self),
               let playerToken = playerSessionToken else { return .unknown }
+        // Over P2P the request connects on demand, or waits for a connection
+        // that is being made, within the same timeout. `waitConnected` is not
+        // used for it: its calls queue up one behind another, a 20-second
+        // one made after a restart included, and cannot be given up on.
+        let timeout = mode == .p2p ? Self.p2pSessionCheckTimeout : Self.sessionCheckTimeout
         do {
             try await Self.validate(
                 playerToken,
                 with: client,
-                timeout: UInt64(Self.sessionCheckTimeout * 1_000_000_000)
+                timeout: UInt64(timeout * 1_000_000_000)
             )
             return .held
         } catch APIError.sessionDisplaced {

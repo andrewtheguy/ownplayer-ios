@@ -86,6 +86,11 @@ final class PlaybackController: ObservableObject {
     /// pause we trigger after the manual completion can't race a completed=false
     /// write against our completed=true write.
     private var manualCompletionInFlight = false
+    /// The start that is waiting for its session check, if one is. There is
+    /// one at a time: asked for again meanwhile, it is the same start. Set to
+    /// nil (`withdrawPendingStart`) by whatever makes it unwanted before the
+    /// answer is in, so the answer starts nothing.
+    private var pendingStart: UUID?
     private static let progressSaveInterval: UInt64 = 5_000_000_000
     private static let sessionCheckIndicatorDelay: UInt64 = 300_000_000
 
@@ -113,6 +118,11 @@ final class PlaybackController: ObservableObject {
         // .displaced and the in-app UI shows "Take Over Playback".
         player.onStartRequested = { [weak self] in
             self?.requestStart()
+        }
+        // A Pause that finds nothing playing is for a start still waiting
+        // for its check: without this the audio would start after it.
+        player.onPauseWhilePaused = { [weak self] in
+            self?.withdrawPendingStart()
         }
         player.setRemotePlayCommandEnabled(canControlPlayback)
 
@@ -289,8 +299,13 @@ final class PlaybackController: ObservableObject {
     /// Start audio, for the app's own Play and for the player's
     /// `onStartRequested`.
     private func requestStart() {
-        guard canControlPlayback, !player.isPlaying else { return }
+        guard canControlPlayback, !manualCompletionInFlight, !player.isPlaying else { return }
         Task { await self.startIfSessionHeld() }
+    }
+
+    private func withdrawPendingStart() {
+        pendingStart = nil
+        isConfirmingSession = false
     }
 
     /// Start audio once the server has confirmed that this app still holds
@@ -305,21 +320,23 @@ final class PlaybackController: ObservableObject {
     /// answer in time) audio starts as before, and the next progress write
     /// that gets through settles it.
     ///
-    /// Asked for twice, it starts once: whichever check answers second finds
-    /// the audio playing.
+    /// One start waits at a time (`pendingStart`). Withdrawn while it waits,
+    /// by a Pause, another episode, a completion or sign-out, it starts
+    /// nothing: otherwise the answer would start audio after the user had
+    /// moved on.
     private func startIfSessionHeld() async {
+        guard pendingStart == nil else { return }
+        let start = UUID()
+        pendingStart = start
         let episodeId = currentEpisode?.id
         // Shown only when the answer takes a moment, so that a quick one
         // does not flash the controls.
         let indicator = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.sessionCheckIndicatorDelay)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.pendingStart == start else { return }
             self.isConfirmingSession = true
         }
-        defer {
-            indicator.cancel()
-            isConfirmingSession = false
-        }
+        defer { indicator.cancel() }
         #if os(iOS)
         // From the lock screen the app may be in the background, where iOS
         // suspends one that plays nothing: keep it running for the check.
@@ -332,13 +349,18 @@ final class PlaybackController: ObservableObject {
         #endif
 
         let check = await auth.checkPlayerSession(beforePlayback: true)
+        // Withdrawn while waiting. A start asked for since is another one,
+        // and the indicator is its own.
+        guard pendingStart == start else { return }
+        withdrawPendingStart()
         // A displacement has flipped sessionState by now, through the token.
-        // The rest may have changed while waiting: another episode picked, a
-        // download cancelled, signed out.
+        // The rest may have changed while waiting too: a download cancelled,
+        // a completion being saved.
         guard check != .displaced,
               !Task.isCancelled,
               currentEpisode?.id == episodeId,
               canControlPlayback,
+              !manualCompletionInFlight,
               !player.isPlaying else { return }
         player.togglePlayback()
     }
@@ -381,6 +403,7 @@ final class PlaybackController: ObservableObject {
               !player.playbackUnsupported,
               !manualCompletionInFlight else { return }
         manualCompletionInFlight = true
+        withdrawPendingStart()
         if player.isPlaying {
             player.togglePlayback()
         }
@@ -422,6 +445,7 @@ final class PlaybackController: ObservableObject {
            !player.playbackUnsupported,
            !manualCompletionInFlight {
             manualCompletionInFlight = true
+            withdrawPendingStart()
             if player.isPlaying { player.togglePlayback() }
             await performManualCompletion()
             return replayConfirmNeeded
@@ -472,6 +496,9 @@ final class PlaybackController: ObservableObject {
     // MARK: - Episode swap
 
     private func beginPlay(episode: Episode, show: ShowDetail) async {
+        // A start still waiting was for what is loaded now. This one asks
+        // again once its own audio is.
+        withdrawPendingStart()
         if let prior = currentEpisode, prior.id != episode.id {
             // Snapshot prior position before clearing the old player. The
             // controller saves this progress explicitly, so suppress the pause
@@ -955,6 +982,7 @@ final class PlaybackController: ObservableObject {
 
     private func resetForLogout() {
         stopProgressTimer()
+        withdrawPendingStart()
         inflightPlayTask?.cancel()
         inflightPlayTask = nil
         downloader.cancelActive()
