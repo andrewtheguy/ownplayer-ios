@@ -135,6 +135,12 @@ final class PlaybackController: ObservableObject {
         player.onPauseWhilePaused = { [weak self] in
             self?.withdrawPendingStart()
         }
+        player.onSkipRequested = { [weak self] seconds in
+            self?.skip(by: seconds)
+        }
+        player.onSeekRequested = { [weak self] seconds in
+            self?.seek(toMilliseconds: Int(seconds * 1000))
+        }
         player.setRemotePlayCommandEnabled(canControlPlayback)
 
         // Hydrate the Now Playing UI from the on-disk snapshot before any
@@ -310,8 +316,15 @@ final class PlaybackController: ObservableObject {
     /// Start audio, for the app's own Play and for the player's
     /// `onStartRequested`.
     private func requestStart() {
-        guard canControlPlayback, !isCompletingCurrent, !player.isPlaying,
-              let start = registerPendingStart() else { return }
+        guard canControlPlayback, !isCompletingCurrent, !player.isPlaying else { return }
+        // At its end without the replay gate, its completion was refused.
+        // Nothing is left to play: Play is the retry `saveCompletion` offers.
+        if player.hasFinishedPlayback {
+            loadError = nil
+            Task { await self.saveCompletion() }
+            return
+        }
+        guard let start = registerPendingStart() else { return }
         Task { await self.startIfSessionHeld(start) }
     }
 

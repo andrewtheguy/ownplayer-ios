@@ -47,6 +47,12 @@ final class AudioPlayerViewModel: ObservableObject {
     /// the Pause is meant for it.
     var onPauseWhilePaused: () -> Void = {}
 
+    /// Called for a skip or a scrub from the lock screen, Control Center or a
+    /// headset, in seconds. The player does not move itself: the owner does
+    /// what its own buttons do, which also saves the new position.
+    var onSkipRequested: (Double) -> Void = { _ in }
+    var onSeekRequested: (Double) -> Void = { _ in }
+
     deinit {
         // MPRemoteCommandCenter retains every closure added via addTarget(handler:).
         // Without this cleanup, each PlayerView instance leaks 6 closures into the
@@ -169,6 +175,7 @@ final class AudioPlayerViewModel: ObservableObject {
 
         // At once, not when the seek is done: the caller saves this position.
         elapsedTime = targetTime.seconds
+        if elapsedTime < duration { hasFinishedPlayback = false }
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedTime = targetTime.seconds
@@ -182,6 +189,7 @@ final class AudioPlayerViewModel: ObservableObject {
         let target = max(0, min(duration - 0.5, elapsedTime + seconds))
         let targetTime = CMTime(seconds: target, preferredTimescale: 600)
         elapsedTime = targetTime.seconds
+        hasFinishedPlayback = false
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedTime = targetTime.seconds
@@ -198,6 +206,7 @@ final class AudioPlayerViewModel: ObservableObject {
             let clamped = min(target, max(0, duration - 0.5))
             let time = CMTime(seconds: clamped, preferredTimescale: 600)
             pendingSeekSeconds = 0
+            hasFinishedPlayback = false
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.elapsedTime = time.seconds
@@ -380,7 +389,7 @@ final class AudioPlayerViewModel: ObservableObject {
         center.skipBackwardCommand.preferredIntervals = [15]
         let skipBackToken = center.skipBackwardCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            Task { @MainActor in self.skip(by: -15) }
+            Task { @MainActor in self.onSkipRequested(-15) }
             return .success
         }
         remoteCommandTokens.append((center.skipBackwardCommand, skipBackToken))
@@ -388,7 +397,7 @@ final class AudioPlayerViewModel: ObservableObject {
         center.skipForwardCommand.preferredIntervals = [30]
         let skipForwardToken = center.skipForwardCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            Task { @MainActor in self.skip(by: 30) }
+            Task { @MainActor in self.onSkipRequested(30) }
             return .success
         }
         remoteCommandTokens.append((center.skipForwardCommand, skipForwardToken))
@@ -398,14 +407,14 @@ final class AudioPlayerViewModel: ObservableObject {
         // and car controls behave like the lock-screen skip buttons.
         let nextTrackToken = center.nextTrackCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            Task { @MainActor in self.skip(by: 30) }
+            Task { @MainActor in self.onSkipRequested(30) }
             return .success
         }
         remoteCommandTokens.append((center.nextTrackCommand, nextTrackToken))
 
         let previousTrackToken = center.previousTrackCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            Task { @MainActor in self.skip(by: -15) }
+            Task { @MainActor in self.onSkipRequested(-15) }
             return .success
         }
         remoteCommandTokens.append((center.previousTrackCommand, previousTrackToken))
@@ -416,16 +425,7 @@ final class AudioPlayerViewModel: ObservableObject {
                 let event = event as? MPChangePlaybackPositionCommandEvent
             else { return .commandFailed }
             let positionTime = event.positionTime
-            Task { @MainActor [weak self] in
-                guard let self, let player = self.player, self.hasDuration else { return }
-                let target = CMTime(seconds: positionTime, preferredTimescale: 600)
-                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                    Task { @MainActor [weak self] in
-                        self?.elapsedTime = target.seconds
-                        self?.updateNowPlayingInfo()
-                    }
-                }
-            }
+            Task { @MainActor in self.onSeekRequested(positionTime) }
             return .success
         }
         remoteCommandTokens.append((center.changePlaybackPositionCommand, positionToken))
