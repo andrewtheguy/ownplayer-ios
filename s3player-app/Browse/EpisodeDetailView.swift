@@ -372,6 +372,7 @@ struct EpisodeDetailView: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: Self.progressRefreshInterval)
             if Task.isCancelled { return }
+            guard auth.allowsPeriodicRefresh else { continue }
             await refreshProgress()
         }
     }

@@ -39,6 +39,9 @@ nonisolated final class P2PCore: @unchecked Sendable {
     nonisolated struct Connection: Decodable, Sendable {
         nonisolated enum State: String, Decodable, Sendable {
             case connecting, connected, unreachable
+            /// A quiet session let its connection go; the next request
+            /// connects.
+            case idle
         }
 
         nonisolated struct Path: Decodable, Sendable {
@@ -89,6 +92,10 @@ nonisolated final class P2PCore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "s3player.p2p")
     private var session: OpaquePointer?
     private var pathMonitor: NWPathMonitor?
+    /// See `setQuiet`. Kept here, and not only in the session, so that a
+    /// session started in place of another is as quiet as that one was told
+    /// to be.
+    private var quiet = false
 
     /// Whether `text` has the form of an endpoint ID: 64 hex characters.
     static func isEndpointID(_ text: String) -> Bool {
@@ -125,6 +132,9 @@ nonisolated final class P2PCore: @unchecked Sendable {
                 return .failure(.start(message))
             }
             self.session = session
+            if self.quiet {
+                s3player_p2p_set_quiet(session, true)
+            }
             self.watchNetwork()
             return .success(s3player_p2p_port(session))
         }
@@ -138,6 +148,20 @@ nonisolated final class P2PCore: @unchecked Sendable {
         return await run {
             guard let session = self.session else { return false }
             return Int(s3player_p2p_wait_connected(session, milliseconds)) == Int(S3PLAYER_P2P_CONNECTED)
+        }
+    }
+
+    /// Make the session quiet, or end that. Kept up, a connection sends a
+    /// packet every few seconds, which keeps a phone's radio awake. A quiet
+    /// session lets its connection go once nothing has used it for a moment,
+    /// and makes it again for the next request, which waits for that. Ending
+    /// the quiet connects nothing by itself: `waitConnected` does.
+    func setQuiet(_ quiet: Bool) async {
+        await run {
+            self.quiet = quiet
+            if let session = self.session {
+                s3player_p2p_set_quiet(session, quiet)
+            }
         }
     }
 

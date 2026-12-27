@@ -103,6 +103,14 @@ final class PlaybackController: ObservableObject {
     /// answer is in, so the answer starts nothing.
     private var pendingStart: UUID?
     private static let progressSaveInterval: UInt64 = 5_000_000_000
+    #if os(iOS)
+    /// Between progress writes while the app plays in the background. Each
+    /// one wakes the phone's radio, so there are fewer of them than in the
+    /// foreground. It is also how long this device can play on after another
+    /// has taken playback over, since a write is what finds that out there.
+    private static let backgroundProgressSaveInterval: UInt64 = 30_000_000_000
+    private var isInBackground = false
+    #endif
     private static let sessionCheckIndicatorDelay: UInt64 = 300_000_000
 
     private let snapshotStore: PlaybackSnapshotStore?
@@ -897,11 +905,32 @@ final class PlaybackController: ObservableObject {
 
     // MARK: - Progress / completion
 
+    /// The app went to the background (`true`) or came back from it. Progress
+    /// is written at another interval there, so the timer starts over, from a
+    /// position written now: the server is not left with one that is as old
+    /// as the foreground's interval for as long as the background's.
+    func sceneChanged(inBackground: Bool) {
+        #if os(iOS)
+        guard inBackground != isInBackground else { return }
+        isInBackground = inBackground
+        guard player.isPlaying else { return }
+        startProgressTimer()
+        Task { await saveProgressIfActive() }
+        #endif
+    }
+
     private func startProgressTimer() {
         stopProgressTimer()
+        #if os(iOS)
+        let interval = isInBackground
+            ? Self.backgroundProgressSaveInterval
+            : Self.progressSaveInterval
+        #else
+        let interval = Self.progressSaveInterval
+        #endif
         progressTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.progressSaveInterval)
+                try? await Task.sleep(nanoseconds: interval)
                 if Task.isCancelled { return }
                 await self?.saveProgressIfActive()
             }

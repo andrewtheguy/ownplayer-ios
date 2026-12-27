@@ -379,6 +379,7 @@ struct StationsView: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: Self.railRefreshInterval)
             if Task.isCancelled { return }
+            guard auth.allowsPeriodicRefresh else { continue }
             await loadRails()
         }
     }

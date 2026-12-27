@@ -66,6 +66,9 @@ final class AuthViewModel: ObservableObject {
     private var p2pStartTask: Task<Void, Never>?
     #if os(iOS)
     private var isInBackground = false
+    /// Whether the P2P session has been told to be quiet: see
+    /// `setP2PQuiet`.
+    private var isP2PQuiet = false
     /// Since when the app has been in the background with nothing playing,
     /// which is when iOS may suspend it.
     private var idleInBackgroundSince: Date?
@@ -249,6 +252,13 @@ final class AuthViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.heartbeatInterval)
                 if Task.isCancelled { return }
+                #if os(iOS)
+                // In the background the radio is left alone. While audio
+                // plays there, the progress writes ask the same question;
+                // while none does, iOS suspends the app, and it asks when
+                // it is back or before it plays again.
+                if self?.isInBackground == true { continue }
+                #endif
                 _ = await self?.checkPlayerSession()
             }
         }
@@ -464,10 +474,15 @@ final class AuthViewModel: ObservableObject {
     /// comes back, or playback is resumed from the lock screen) the session is
     /// started again. Playing audio keeps the app, and the session, which is
     /// saving progress, running.
+    ///
+    /// While it plays in the background the session is quiet, since all that
+    /// is asked of it then is a progress write every half minute: see
+    /// `setP2PQuiet`.
     func sceneEnteredBackground(isPlaying: Bool) {
         #if os(iOS)
         isInBackground = true
         idleInBackgroundSince = isPlaying ? nil : Date()
+        setP2PQuiet(isPlaying)
         #endif
     }
 
@@ -475,11 +490,24 @@ final class AuthViewModel: ObservableObject {
         #if os(iOS)
         isInBackground = false
         endBackgroundIdle()
+        setP2PQuiet(false)
         #endif
         // Another device may have taken playback over while the app was away,
         // and iOS stops the heartbeat with the app. Asked now, the player
         // offers Take Over before anything is played.
         Task { _ = await self.checkPlayerSession() }
+    }
+
+    /// Whether a view may ask the server again on a timer for what it shows.
+    /// Not in the background on iOS, where an app that plays keeps running:
+    /// nobody sees the view, and each request wakes the radio, and over P2P
+    /// makes a connection that was let go for that reason.
+    var allowsPeriodicRefresh: Bool {
+        #if os(iOS)
+        return !isInBackground
+        #else
+        return true
+        #endif
     }
 
     /// Playback started or stopped.
@@ -491,10 +519,30 @@ final class AuthViewModel: ObservableObject {
         } else {
             idleInBackgroundSince = Date()
         }
+        setP2PQuiet(isPlaying)
         #endif
     }
 
     #if os(iOS)
+    /// The P2P session is quiet while the app plays in the background, and
+    /// only then. A connection that is kept sends a packet every few
+    /// seconds, so with one progress write every half minute to carry, it is
+    /// let go between them and the radio can sleep; each write then waits
+    /// for a dial. Not while nothing plays: the episode may still be
+    /// downloading, and otherwise iOS suspends the app anyway. Back in the
+    /// foreground the connection is made at once, so that the first tap does
+    /// not wait for it.
+    private func setP2PQuiet(_ quiet: Bool) {
+        guard mode == .p2p, quiet != isP2PQuiet else { return }
+        isP2PQuiet = quiet
+        Task { [p2p] in
+            await p2p.setQuiet(quiet)
+            if !quiet {
+                _ = await p2p.waitConnected(timeout: Self.p2pConnectTimeout)
+            }
+        }
+    }
+
     /// Whether the app has been idle in the background for long enough that
     /// iOS may have suspended it, and closed the P2P session's sockets.
     private var p2pNeedsRestart: Bool {

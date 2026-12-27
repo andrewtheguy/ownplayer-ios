@@ -190,6 +190,7 @@ struct StatusSheet: View {
         case .connected: return "Connected"
         case .connecting: return "Connecting"
         case .unreachable: return "Unreachable"
+        case .idle: return "Idle"
         case nil: return "Not started"
         }
     }

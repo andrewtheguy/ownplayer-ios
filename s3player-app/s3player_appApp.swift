@@ -39,8 +39,12 @@ struct s3player_appApp: App {
             }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
-                case .active: auth.sceneBecameActive()
-                case .background: auth.sceneEnteredBackground(isPlaying: playback.player.isPlaying)
+                case .active:
+                    auth.sceneBecameActive()
+                    playback.sceneChanged(inBackground: false)
+                case .background:
+                    auth.sceneEnteredBackground(isPlaying: playback.player.isPlaying)
+                    playback.sceneChanged(inBackground: true)
                 default: break
                 }
             }
