@@ -1,4 +1,4 @@
-# s3player-apple
+# s3player-ios
 
 A SwiftUI iOS client for the [s3player](https://github.com/andrewtheguy/s3player) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback. The desktop app, for macOS and Windows, lives in the s3player repository.
 
