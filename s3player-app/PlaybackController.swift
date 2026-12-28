@@ -547,11 +547,23 @@ final class PlaybackController: ObservableObject {
         }.value
     }
 
-    /// The server deleted an episode's progress because the user asked: what
-    /// is queued for the episode is forgotten too, or the next flush would
-    /// bring the progress back.
-    func forgetPendingProgress(episodeId: Int) {
-        pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: Date())
+    /// Delete an episode's progress on the server because the user asked. In
+    /// order behind the writes still out, and with what is queued for the
+    /// episode forgotten: one of them sent afterwards would bring the
+    /// progress back.
+    func deleteProgress(episodeId: Int, client: APIClient, playerToken: String) async throws {
+        var failure: Error?
+        _ = await sendInOrder { [self] in
+            do {
+                try await client.deleteProgress(episodeId: episodeId, playerToken: playerToken)
+                pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: Date())
+                return true
+            } catch {
+                failure = error
+                return false
+            }
+        }.value
+        if let failure { throw failure }
     }
 
     func expand() {
@@ -645,7 +657,7 @@ final class PlaybackController: ObservableObject {
         // snapshot's progress for this episode (so offline resume still works).
         var progressFetched = false
         do {
-            let progress = try await client.getProgress(episodeId: episode.id)
+            let progress = try await latestProgress(episodeId: episode.id, client: client)
             replayConfirmNeeded = progress.completed
             resumePositionMs = progress.position_ms
             progressFetched = true
@@ -897,7 +909,7 @@ final class PlaybackController: ObservableObject {
         await sendQueuedProgress(client: client)
         guard let episode = currentEpisode else { return }
         do {
-            let progress = try await client.getProgress(episodeId: episode.id)
+            let progress = try await latestProgress(episodeId: episode.id, client: client)
             // Another episode was opened meanwhile: the answer is not about it.
             guard currentEpisode?.id == episode.id else { return }
             replayConfirmNeeded = progress.completed
@@ -984,6 +996,9 @@ final class PlaybackController: ObservableObject {
             completed: completed,
             last_played_at: nil
         ))
+        // Not known until this one is accepted, so that going back to the
+        // position of the last save meanwhile is saved too.
+        lastSavedPositionMs = -1
 
         // Without a player session token we can't write to the server. Queue
         // locally and bail; the queue flushes on the next successful claim/save.
@@ -1000,9 +1015,6 @@ final class PlaybackController: ObservableObject {
 
         let write = (episodeId: episode.id, number: latestWrite.number + 1)
         latestWrite = write
-        // Not known until this one is accepted, so that going back to the
-        // position of the last save meanwhile is saved too.
-        lastSavedPositionMs = -1
         let signOuts = self.signOuts
         return sendInOrder { [self] in
             if latestWrite != write, latestWrite.episodeId == episode.id, !completed {
@@ -1120,6 +1132,22 @@ final class PlaybackController: ObservableObject {
             await flushPendingProgress(client: client, playerToken: playerToken)
             return true
         }.value
+    }
+
+    /// Where an episode was left: what the server says, unless a position is
+    /// still queued here because sending it failed. The server's is then the
+    /// older one, and playing from it would lose the queued one.
+    private func latestProgress(episodeId: Int, client: APIClient) async throws -> ProgressResponse {
+        let progress = try await client.getProgress(episodeId: episodeId)
+        guard let queued = pendingProgressStore?.entries.first(where: { $0.episodeId == episodeId }) else {
+            return progress
+        }
+        return ProgressResponse(
+            position_ms: queued.positionMs,
+            duration_ms: queued.durationMs,
+            completed: queued.completed,
+            last_played_at: nil
+        )
     }
 
     /// Only from within `sendInOrder`.
