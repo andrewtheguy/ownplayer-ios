@@ -15,6 +15,7 @@
 #   simulator  Debug build for the iOS Simulator (generic destination: needs
 #              no particular simulator installed)
 #   smoke      boot a simulator, install the build, launch it, check it stays up
+#   unit       the unit tests (s3player-app-tests) on that simulator
 #   unsigned   Release iOS device archive with signing off, plus assertions on
 #              the archived bundle
 #   device     signed Debug device-slice .app — what scripts/run-device-ios.sh
@@ -41,14 +42,14 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ALL_JOBS=(simulator smoke unsigned device core)
-DEFAULT_JOBS=(simulator smoke unsigned)
+ALL_JOBS=(simulator smoke unit unsigned device core)
+DEFAULT_JOBS=(simulator smoke unit unsigned)
 
 PROJECT=s3player-app.xcodeproj
 SCHEME=s3player-app
 APP=s3player-app.app
 RELEASE_BUNDLE_ID=andrewtheguy.s3player.s3player-app
-# The simulator `smoke` runs on. A name rather than a UDID: whichever iOS
+# The simulator `smoke` and `unit` run on. A name rather than a UDID: whichever iOS
 # runtime is installed gets used.
 SIM_NAME=${S3PLAYER_CI_SIM:-iPhone 17}
 BUILD_DIR=${S3PLAYER_CI_BUILD_DIR:-build/ci}
@@ -153,6 +154,18 @@ job_smoke() {
     esac
     info 'still running after 5s'
     xcrun simctl terminate "$SIM_NAME" "$bundle_id" >/dev/null 2>&1 || true
+}
+
+job_unit() {
+    step "unit tests on the $SIM_NAME simulator"
+    generate
+    xcodebuild test \
+        -project "$PROJECT" \
+        -scheme "$SCHEME" \
+        -configuration Debug \
+        -destination "platform=iOS Simulator,name=$SIM_NAME" \
+        -derivedDataPath "$DERIVED_SIM" \
+        CODE_SIGNING_ALLOWED=NO
 }
 
 # scripts/create-archive-ios.sh without the signing and the .ipa export, which

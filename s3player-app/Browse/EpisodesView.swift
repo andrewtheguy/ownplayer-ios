@@ -68,6 +68,11 @@ private struct EpisodeRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(formattedDate(episode.aired_on))
                 .font(.body)
+            if let title = episode.title {
+                Text(title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+            }
             HStack(spacing: 8) {
                 let slot = formatTimeSlot(episode.time_slot)
                 if !slot.isEmpty {

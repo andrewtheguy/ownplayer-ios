@@ -290,6 +290,11 @@ struct NowPlayingSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(show.name)
                 .font(.title2.bold())
+            if let title = episode.title {
+                Text(title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
                 Text(DateFormatter.sharedISODate.string(from: episode.aired_on))
                 let slot = formatTimeSlot(episode.time_slot)

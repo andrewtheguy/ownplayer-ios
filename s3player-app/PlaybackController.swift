@@ -775,7 +775,7 @@ final class PlaybackController: ObservableObject {
             url: localURL,
             httpHeaders: [:],
             resumeAtSeconds: resumeSeconds,
-            title: nowPlayingTitle(for: episode),
+            title: episode.nowPlayingTitle,
             artist: show.name
         )
         lastSavedPositionMs = resumePositionMs
@@ -1275,11 +1275,5 @@ final class PlaybackController: ObservableObject {
             suppressNextPauseProgressSave = true
         }
         player.stop()
-    }
-
-    private func nowPlayingTitle(for episode: Episode) -> String {
-        let date = DateFormatter.sharedISODate.string(from: episode.aired_on)
-        let slot = formatTimeSlot(episode.time_slot)
-        return slot.isEmpty ? date : "\(date) · \(slot)"
     }
 }

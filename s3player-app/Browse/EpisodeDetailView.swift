@@ -61,6 +61,12 @@ struct EpisodeDetailView: View {
                         .font(.title2.weight(.bold))
                         .lineLimit(2)
 
+                    if let title = displayedEpisode.title {
+                        Text(title)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Text(DateFormatter.sharedISODate.string(from: displayedEpisode.aired_on))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)

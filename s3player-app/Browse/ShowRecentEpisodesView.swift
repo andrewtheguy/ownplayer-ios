@@ -68,6 +68,7 @@ struct ShowRecentEpisodesView: View {
             id: episode.id,
             aired_on: episode.aired_on,
             time_slot: episode.time_slot,
+            title: episode.title,
             s3_key: "",
             chapters: nil
         )
@@ -105,6 +106,11 @@ private struct ShowEpisodeRow: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+            }
+            if let title = episode.title {
+                Text(title)
+                    .font(.subheadline)
+                    .lineLimit(1)
             }
             statusView
         }
