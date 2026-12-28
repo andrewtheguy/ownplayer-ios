@@ -111,9 +111,7 @@ nonisolated final class P2PCore: @unchecked Sendable {
             self.stopSession()
             s3player_p2p_init_logging()
             var error: UnsafeMutablePointer<CChar>?
-            // No mDNS: iOS gives an app none without a special entitlement,
-            // and the core is built without it there.
-            guard let session = s3player_p2p_start(serverID, secretKey, false, &error) else {
+            guard let session = s3player_p2p_start(serverID, secretKey, &error) else {
                 let message = error.map { String(cString: $0) } ?? "unknown error"
                 s3player_p2p_free_string(error)
                 return .failure(.start(message))

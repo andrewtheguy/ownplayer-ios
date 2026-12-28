@@ -89,7 +89,7 @@ targets:
         # The ../s3player release the P2P core is pinned to
         # (Packages/S3PlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
-        S3PLAYER_CORE_VERSION: "0.0.10"
+        S3PLAYER_CORE_VERSION: "0.1.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         # iOS only: no Catalyst build, and the iPad app is not offered to Macs.
         SUPPORTS_MACCATALYST: NO

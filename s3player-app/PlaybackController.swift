@@ -479,7 +479,7 @@ final class PlaybackController: ObservableObject {
             positionMs: positionMs,
             durationMs: durationMs,
             completed: true
-        )
+        )?.value ?? false
         if completingEpisodeId == episodeId {
             completingEpisodeId = nil
         }
@@ -544,7 +544,7 @@ final class PlaybackController: ObservableObject {
             } catch {
                 return false
             }
-        }
+        }.value
     }
 
     /// The server deleted an episode's progress because the user asked: what
@@ -590,8 +590,10 @@ final class PlaybackController: ObservableObject {
             // A completed episode keeps its completion, one still being saved
             // included: this write carries completed=false and would put it
             // back in Continue listening.
+            // Not waited for: with the network gone it takes a minute to
+            // fail, and the new episode is shown now.
             if hasPosition, !replayConfirmNeeded, completingEpisodeId != prior.id {
-                await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+                saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
             }
             if Task.isCancelled { return }
         }
@@ -631,7 +633,11 @@ final class PlaybackController: ObservableObject {
             return
         }
 
-        // What this app could not send goes first.
+        // What this app is sending goes first (this may be the episode it was
+        // playing a moment ago), and then what it could not send. Cancelled
+        // meanwhile, this start shows and does nothing more.
+        _ = await lastProgressWrite?.value
+        if Task.isCancelled { return }
         await sendQueuedProgress(client: client)
         if Task.isCancelled { return }
 
@@ -670,15 +676,20 @@ final class PlaybackController: ObservableObject {
 
         if Task.isCancelled { return }
 
-        if !progressFetched,
-           let snapshot = cachedSnapshot,
-           snapshot.episode.id == episode.id {
+        let snapshotOfEpisode = cachedSnapshot?.episode.id == episode.id ? cachedSnapshot : nil
+        if !progressFetched, let snapshot = snapshotOfEpisode {
             replayConfirmNeeded = snapshot.progress.completed
             resumePositionMs = snapshot.progress.position_ms
         }
         if replayingEpisodeId == episode.id {
             replayConfirmNeeded = false
             resumePositionMs = 0
+        } else if !progressFetched, snapshotOfEpisode == nil {
+            // Where the episode was left is not known. Played from its
+            // beginning, it would lose the position the server has.
+            loadError = "Couldn't read where you left off. Try again."
+            phase = .idle
+            return
         }
 
         // Persist the snapshot now that we have the latest known progress, even
@@ -949,18 +960,21 @@ final class PlaybackController: ObservableObject {
               !player.playbackUnsupported else { return }
         let positionMs = max(0, Int(player.elapsedTime * 1000))
         let durationMs = player.hasDuration ? Int(player.duration * 1000) : nil
-        await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+        _ = await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)?.value
     }
 
+    /// Save the current episode's progress. Which episode it is, its snapshot
+    /// and the write's place in the order are settled on return; the write
+    /// itself is the task returned, nil when there is none to send.
     @discardableResult
-    private func saveProgress(positionMs: Int, durationMs: Int?, completed: Bool) async -> Bool {
+    private func saveProgress(positionMs: Int, durationMs: Int?, completed: Bool) -> Task<Bool, Never>? {
         guard sessionState == .active,
               let episode = currentEpisode,
-              !player.playbackUnsupported else { return false }
+              !player.playbackUnsupported else { return nil }
         // Always allow the completion write through, even if the position has
         // not advanced since the last save (the natural-end tick can land on
         // the same ms as the prior periodic tick).
-        if positionMs == lastSavedPositionMs && !completed { return true }
+        if positionMs == lastSavedPositionMs && !completed { return nil }
 
         // Update the on-disk snapshot first so the offline UI reflects the
         // playhead even when the server write is queued.
@@ -981,7 +995,7 @@ final class PlaybackController: ObservableObject {
                 durationMs: durationMs,
                 completed: completed
             )
-            return false
+            return nil
         }
 
         let write = (episodeId: episode.id, number: latestWrite.number + 1)
@@ -990,7 +1004,7 @@ final class PlaybackController: ObservableObject {
         // position of the last save meanwhile is saved too.
         lastSavedPositionMs = -1
         let signOuts = self.signOuts
-        return await sendInOrder { [self] in
+        return sendInOrder { [self] in
             if latestWrite != write, latestWrite.episodeId == episode.id, !completed {
                 return false
             }
@@ -1046,8 +1060,7 @@ final class PlaybackController: ObservableObject {
     /// completion. Each is sent from a task of its own, so that stopping what
     /// asked for it (the periodic timer, an episode swap) does not abandon a
     /// request already sent. One still waiting at sign-out is dropped.
-    @discardableResult
-    private func sendInOrder(_ send: @escaping @MainActor () async -> Bool) async -> Bool {
+    private func sendInOrder(_ send: @escaping @MainActor () async -> Bool) -> Task<Bool, Never> {
         let previous = lastProgressWrite
         let signOuts = self.signOuts
         let write = Task {
@@ -1056,7 +1069,7 @@ final class PlaybackController: ObservableObject {
             return await send()
         }
         lastProgressWrite = write
-        return await write.value
+        return write
     }
 
     /// The server accepted a progress write that `client` sent, just now. A
@@ -1103,10 +1116,10 @@ final class PlaybackController: ObservableObject {
     /// position is the one that stands.)
     private func sendQueuedProgress(client: APIClient) async {
         guard let playerToken = auth.playerSessionToken, pendingProgressCount > 0 else { return }
-        await sendInOrder { [self] in
+        _ = await sendInOrder { [self] in
             await flushPendingProgress(client: client, playerToken: playerToken)
             return true
-        }
+        }.value
     }
 
     /// Only from within `sendInOrder`.
@@ -1139,8 +1152,11 @@ final class PlaybackController: ObservableObject {
     }
 
     private func saveCompletion() async {
+        // With no audio loaded, the episode that ended is not the current one
+        // any more: another was opened in the same moment.
         guard sessionState == .active,
               currentEpisode != nil,
+              player.hasLoadedAudio,
               !player.playbackUnsupported else { return }
         // No `playerSessionToken != nil` guard here: the offline-bypass branch
         // in `claimSessionAndPlay` runs the user as `.active` without a token,
@@ -1201,14 +1217,9 @@ final class PlaybackController: ObservableObject {
               let episode = currentEpisode,
               let show = currentShow else { return }
         let existing = cachedSnapshot?.episode.id == episode.id ? cachedSnapshot : nil
-        let progress = progressOverride
-            ?? existing?.progress
-            ?? ProgressResponse(
-                position_ms: resumePositionMs,
-                duration_ms: nil,
-                completed: replayConfirmNeeded,
-                last_played_at: nil
-            )
+        // Nothing is written before the position is known: the next start
+        // offline would take it for where the episode was left.
+        guard let progress = progressOverride ?? existing?.progress else { return }
         let extName = downloadedFileExtensionOverride
             ?? existing?.downloadedFileExtension
         let snapshot = PlaybackSnapshot(

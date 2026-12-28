@@ -29,8 +29,8 @@ func localBinaryTarget() -> Target? {
 
 let binaryTarget = localBinaryTarget() ?? .binaryTarget(
     name: "libs3player-app",
-    url: "https://github.com/andrewtheguy/s3player/releases/download/v0.0.10/libs3player-apple.xcframework.zip",
-    checksum: "a9bab503f7585b4435d600a938a74bbf4f68a4c557d878f61c69d8516773c25d"
+    url: "https://github.com/andrewtheguy/s3player/releases/download/v0.1.0/libs3player-apple.xcframework.zip",
+    checksum: "ac6e95f33f93fab0282966ae7c378a94cefbb1ee810e491368f988a2b6d8e5b9"
 )
 
 let package = Package(
