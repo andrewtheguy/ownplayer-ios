@@ -84,8 +84,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.12"
-        CURRENT_PROJECT_VERSION: "12"
+        MARKETING_VERSION: "0.0.13"
+        CURRENT_PROJECT_VERSION: "13"
         # The ../s3player release the P2P core is pinned to
         # (Packages/S3PlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
