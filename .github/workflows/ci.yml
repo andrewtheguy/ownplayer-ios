@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mac_runner:
-        description: "Runner for the macOS job: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        description: "Runner for the job: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
         type: choice
         options:
           - macvm
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   ci:
-    name: CI (simulator, macOS, unsigned archive)
+    name: CI (simulator, unsigned archive)
     runs-on: ${{ inputs.mac_runner }}
     timeout-minutes: 60
     steps:
@@ -48,9 +48,6 @@ jobs:
       # installed on it, and a job must leave nothing behind on a shared runner.
       - name: Build for the iOS Simulator (Debug)
         run: ci/ci.sh simulator
-
-      - name: Build the Mac app (Release)
-        run: ci/ci.sh macos
 
       - name: Archive for iOS unsigned (Release) and check the bundle
         run: ci/ci.sh unsigned

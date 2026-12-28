@@ -72,10 +72,8 @@ struct LoginView: View {
                     Text("Host")
                         .font(.headline)
                     TextField("Server host", text: $auth.hostText)
-                        #if os(iOS)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
-                        #endif
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .host)
                         .submitLabel(.next)
@@ -88,10 +86,8 @@ struct LoginView: View {
                     Text("Server endpoint ID")
                         .font(.headline)
                     TextField("Endpoint ID", text: $auth.serverIDText)
-                        #if os(iOS)
                         .keyboardType(.asciiCapable)
                         .textInputAutocapitalization(.never)
-                        #endif
                         .autocorrectionDisabled()
                         .font(.body.monospaced())
                         .focused($focusedField, equals: .serverID)
@@ -109,9 +105,7 @@ struct LoginView: View {
                 Text("Password")
                     .font(.headline)
                 SecureField("Site password", text: $auth.passwordText)
-                    #if os(iOS)
                     .textInputAutocapitalization(.never)
-                    #endif
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .password)
                     .submitLabel(.go)
@@ -143,19 +137,11 @@ struct LoginView: View {
     }
 
     private var groupedBackground: Color {
-        #if os(macOS)
-        Color(NSColor.windowBackgroundColor)
-        #else
         Color(.systemGroupedBackground)
-        #endif
     }
 
     private var secondaryGroupedBackground: Color {
-        #if os(macOS)
-        Color(NSColor.controlBackgroundColor)
-        #else
         Color(.secondarySystemGroupedBackground)
-        #endif
     }
 }
 

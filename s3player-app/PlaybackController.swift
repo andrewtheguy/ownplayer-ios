@@ -7,9 +7,7 @@
 
 import Combine
 import Foundation
-#if os(iOS)
 import UIKit
-#endif
 
 enum SessionState {
     case inactive
@@ -85,15 +83,17 @@ final class PlaybackController: ObservableObject {
     /// completed and where it stopped, is not what it starts from.
     private var replayingEpisodeId: Int?
     private var suppressNextPauseProgressSave = false
-    /// Set while a user-initiated mark-completed is in flight. Mirrors the web
-    /// frontend's `justMarkedCompletedRef`: gates `saveProgressIfActive` so the
-    /// pause we trigger after the manual completion can't race a completed=false
-    /// write against our completed=true write.
-    private var manualCompletionInFlight = false
     /// The episode whose completion, manual or at its natural end, is being
-    /// saved. Another episode may be opened meanwhile: the outgoing one is
-    /// then not written as incomplete behind its completion.
+    /// saved. Until it is, the episode does not start again, and nothing
+    /// writes it as incomplete behind its completion: not the pause a manual
+    /// one causes, and not another episode opened meanwhile.
     private var completingEpisodeId: Int?
+    /// The last progress write asked for, which the next one waits for
+    /// (`sendInOrder`).
+    private var lastProgressWrite: Task<Bool, Never>?
+    /// The latest write `saveProgress` asked for. An older one of that
+    /// episode still waiting is not sent.
+    private var latestWrite = (episodeId: 0, number: 0)
     /// Counts sign-outs. A session claim answered after one belongs to a
     /// sign-in that is over, and must leave nothing behind for the next.
     private var signOuts = 0
@@ -134,6 +134,12 @@ final class PlaybackController: ObservableObject {
         // for its check: without this the audio would start after it.
         player.onPauseWhilePaused = { [weak self] in
             self?.withdrawPendingStart()
+        }
+        player.onSkipRequested = { [weak self] seconds in
+            self?.skip(by: seconds)
+        }
+        player.onSeekRequested = { [weak self] seconds in
+            self?.seek(toMilliseconds: Int(seconds * 1000))
         }
         player.setRemotePlayCommandEnabled(canControlPlayback)
 
@@ -310,8 +316,15 @@ final class PlaybackController: ObservableObject {
     /// Start audio, for the app's own Play and for the player's
     /// `onStartRequested`.
     private func requestStart() {
-        guard canControlPlayback, !manualCompletionInFlight, !player.isPlaying,
-              let start = registerPendingStart() else { return }
+        guard canControlPlayback, !isCompletingCurrent, !player.isPlaying else { return }
+        // At its end without the replay gate, its completion was refused.
+        // Nothing is left to play: Play is the retry `saveCompletion` offers.
+        if player.hasFinishedPlayback {
+            loadError = nil
+            Task { await self.saveCompletion() }
+            return
+        }
+        guard let start = registerPendingStart() else { return }
         Task { await self.startIfSessionHeld(start) }
     }
 
@@ -357,7 +370,6 @@ final class PlaybackController: ObservableObject {
             self.isConfirmingSession = true
         }
         defer { indicator.cancel() }
-        #if os(iOS)
         // From the lock screen the app may be in the background, where iOS
         // suspends one that plays nothing: keep it running for the check.
         let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "session-check")
@@ -366,7 +378,6 @@ final class PlaybackController: ObservableObject {
                 UIApplication.shared.endBackgroundTask(backgroundTask)
             }
         }
-        #endif
 
         let check = await auth.checkPlayerSession(beforePlayback: true)
         // Withdrawn while waiting. A start asked for since is another one,
@@ -380,7 +391,7 @@ final class PlaybackController: ObservableObject {
               !Task.isCancelled,
               currentEpisode?.id == episodeId,
               canControlPlayback,
-              !manualCompletionInFlight,
+              !isCompletingCurrent,
               !player.isPlaying else { return }
         player.togglePlayback()
     }
@@ -388,6 +399,7 @@ final class PlaybackController: ObservableObject {
     func skip(by seconds: Double) {
         guard canControlPlayback else { return }
         player.skip(by: seconds)
+        Task { await saveProgressIfActive() }
     }
 
     func seek(toProgress progress: Double) {
@@ -405,6 +417,10 @@ final class PlaybackController: ObservableObject {
 
     private var canControlPlayback: Bool {
         sessionState == .active && !replayConfirmNeeded && !player.playbackUnsupported
+    }
+
+    private var isCompletingCurrent: Bool {
+        completingEpisodeId != nil && completingEpisodeId == currentEpisode?.id
     }
 
     func confirmReplay() {
@@ -430,8 +446,8 @@ final class PlaybackController: ObservableObject {
               currentEpisode != nil,
               !replayConfirmNeeded,
               !player.playbackUnsupported,
-              !manualCompletionInFlight else { return }
-        manualCompletionInFlight = true
+              !isCompletingCurrent else { return }
+        completingEpisodeId = currentEpisode?.id
         withdrawPendingStart()
         if player.isPlaying {
             player.togglePlayback()
@@ -445,8 +461,7 @@ final class PlaybackController: ObservableObject {
     /// snapshot and the queue.
     @discardableResult
     private func performManualCompletion() async -> Bool {
-        defer { manualCompletionInFlight = false }
-        return await saveCompletionOfCurrentEpisode(
+        await saveCompletionOfCurrentEpisode(
             failureMessage: "Couldn't mark this episode complete. Try again."
         )
     }
@@ -464,7 +479,7 @@ final class PlaybackController: ObservableObject {
             positionMs: positionMs,
             durationMs: durationMs,
             completed: true
-        )
+        )?.value ?? false
         if completingEpisodeId == episodeId {
             completingEpisodeId = nil
         }
@@ -497,8 +512,8 @@ final class PlaybackController: ObservableObject {
            sessionState == .active,
            !replayConfirmNeeded,
            !player.playbackUnsupported,
-           !manualCompletionInFlight {
-            manualCompletionInFlight = true
+           !isCompletingCurrent {
+            completingEpisodeId = episodeId
             withdrawPendingStart()
             if player.isPlaying { player.togglePlayback() }
             return await performManualCompletion()
@@ -506,35 +521,49 @@ final class PlaybackController: ObservableObject {
 
         guard let client = APIClient(auth: auth),
               let token = auth.playerSessionToken else { return false }
-        let sentAt = Date()
-        do {
-            try await client.saveProgress(
-                episodeId: episodeId,
-                playerToken: token,
-                positionMs: positionMs,
-                durationMs: durationMs,
-                completed: true
-            )
-            discardSupersededPendingProgress(episodeId: episodeId, sentAt: sentAt)
-            noteProgressSynced(by: client)
-            completionTick &+= 1
-            return true
-        } catch APIError.sessionDisplaced {
-            handleDisplacement()
-            return false
-        } catch APIError.unauthorized {
-            auth.logout()
-            return false
-        } catch {
-            return false
-        }
+        return await sendInOrder { [self] in
+            let sentAt = Date()
+            do {
+                try await client.saveProgress(
+                    episodeId: episodeId,
+                    playerToken: token,
+                    positionMs: positionMs,
+                    durationMs: durationMs,
+                    completed: true
+                )
+                discardSupersededPendingProgress(episodeId: episodeId, sentAt: sentAt)
+                noteProgressSynced(by: client)
+                completionTick &+= 1
+                return true
+            } catch APIError.sessionDisplaced {
+                handleRefusedWrite(playerToken: token)
+                return false
+            } catch APIError.unauthorized {
+                auth.logout()
+                return false
+            } catch {
+                return false
+            }
+        }.value
     }
 
-    /// The server deleted an episode's progress because the user asked: what
-    /// is queued for the episode is forgotten too, or the next flush would
-    /// bring the progress back.
-    func forgetPendingProgress(episodeId: Int) {
-        pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: Date())
+    /// Delete an episode's progress on the server because the user asked. In
+    /// order behind the writes still out, and with what is queued for the
+    /// episode forgotten: one of them sent afterwards would bring the
+    /// progress back.
+    func deleteProgress(episodeId: Int, client: APIClient, playerToken: String) async throws {
+        var failure: Error?
+        _ = await sendInOrder { [self] in
+            do {
+                try await client.deleteProgress(episodeId: episodeId, playerToken: playerToken)
+                pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: Date())
+                return true
+            } catch {
+                failure = error
+                return false
+            }
+        }.value
+        if let failure { throw failure }
     }
 
     func expand() {
@@ -573,8 +602,10 @@ final class PlaybackController: ObservableObject {
             // A completed episode keeps its completion, one still being saved
             // included: this write carries completed=false and would put it
             // back in Continue listening.
+            // Not waited for: with the network gone it takes a minute to
+            // fail, and the new episode is shown now.
             if hasPosition, !replayConfirmNeeded, completingEpisodeId != prior.id {
-                await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+                saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
             }
             if Task.isCancelled { return }
         }
@@ -614,21 +645,19 @@ final class PlaybackController: ObservableObject {
             return
         }
 
-        // What this app could not send goes first. Asked before it, the server
-        // would answer with the position it had then, playback would resume
-        // there, and the next write it accepted would drop the queued one.
-        // (When another device has played the episode since, the queued
-        // position is the one that stands.)
-        if let playerToken = auth.playerSessionToken, pendingProgressCount > 0 {
-            await flushPendingProgress(client: client, playerToken: playerToken)
-            if Task.isCancelled { return }
-        }
+        // What this app is sending goes first (this may be the episode it was
+        // playing a moment ago), and then what it could not send. Cancelled
+        // meanwhile, this start shows and does nothing more.
+        _ = await lastProgressWrite?.value
+        if Task.isCancelled { return }
+        await sendQueuedProgress(client: client)
+        if Task.isCancelled { return }
 
         // Step 1: fetch saved progress. On transport failure, fall back to the
         // snapshot's progress for this episode (so offline resume still works).
         var progressFetched = false
         do {
-            let progress = try await client.getProgress(episodeId: episode.id)
+            let progress = try await latestProgress(episodeId: episode.id, client: client)
             replayConfirmNeeded = progress.completed
             resumePositionMs = progress.position_ms
             progressFetched = true
@@ -659,15 +688,20 @@ final class PlaybackController: ObservableObject {
 
         if Task.isCancelled { return }
 
-        if !progressFetched,
-           let snapshot = cachedSnapshot,
-           snapshot.episode.id == episode.id {
+        let snapshotOfEpisode = cachedSnapshot?.episode.id == episode.id ? cachedSnapshot : nil
+        if !progressFetched, let snapshot = snapshotOfEpisode {
             replayConfirmNeeded = snapshot.progress.completed
             resumePositionMs = snapshot.progress.position_ms
         }
         if replayingEpisodeId == episode.id {
             replayConfirmNeeded = false
             resumePositionMs = 0
+        } else if !progressFetched, snapshotOfEpisode == nil {
+            // Where the episode was left is not known. Played from its
+            // beginning, it would lose the position the server has.
+            loadError = "Couldn't read where you left off. Try again."
+            phase = .idle
+            return
         }
 
         // Persist the snapshot now that we have the latest known progress, even
@@ -869,10 +903,13 @@ final class PlaybackController: ObservableObject {
         }
     }
 
+    /// Move the loaded audio to the server's position, right after a claim.
     private func syncResumePositionFromServer(client: APIClient) async {
+        // What was queued while there was no session goes first.
+        await sendQueuedProgress(client: client)
         guard let episode = currentEpisode else { return }
         do {
-            let progress = try await client.getProgress(episodeId: episode.id)
+            let progress = try await latestProgress(episodeId: episode.id, client: client)
             // Another episode was opened meanwhile: the answer is not about it.
             guard currentEpisode?.id == episode.id else { return }
             replayConfirmNeeded = progress.completed
@@ -884,6 +921,15 @@ final class PlaybackController: ObservableObject {
             auth.logout()
         } catch {
             // Transient: keep the existing prepared resume position.
+        }
+    }
+
+    /// A progress write sent with `playerToken` was refused with 409. The
+    /// answer is about that token: a session claimed here since is another
+    /// one, and stays.
+    private func handleRefusedWrite(playerToken: String) {
+        if auth.playerSessionToken == playerToken {
+            handleDisplacement()
         }
     }
 
@@ -917,27 +963,30 @@ final class PlaybackController: ObservableObject {
         // Skip on natural end: the isPlaying=false sink and the
         // hasFinishedPlayback=true sink both fire from the AVPlayer end
         // notification, scheduling this (completed=false) and saveCompletion
-        // (completed=true) as concurrent writes to the same row. Without this
-        // guard the two POSTs race and the server can keep the false one.
+        // (completed=true) for the same row. Only the completion is wanted.
         guard sessionState == .active,
               !replayConfirmNeeded,
               !player.hasFinishedPlayback,
-              !manualCompletionInFlight,
+              !isCompletingCurrent,
+              player.hasLoadedAudio,
               !player.playbackUnsupported else { return }
         let positionMs = max(0, Int(player.elapsedTime * 1000))
         let durationMs = player.hasDuration ? Int(player.duration * 1000) : nil
-        await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+        _ = await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)?.value
     }
 
+    /// Save the current episode's progress. Which episode it is, its snapshot
+    /// and the write's place in the order are settled on return; the write
+    /// itself is the task returned, nil when there is none to send.
     @discardableResult
-    private func saveProgress(positionMs: Int, durationMs: Int?, completed: Bool) async -> Bool {
+    private func saveProgress(positionMs: Int, durationMs: Int?, completed: Bool) -> Task<Bool, Never>? {
         guard sessionState == .active,
               let episode = currentEpisode,
-              !player.playbackUnsupported else { return false }
+              !player.playbackUnsupported else { return nil }
         // Always allow the completion write through, even if the position has
         // not advanced since the last save (the natural-end tick can land on
         // the same ms as the prior periodic tick).
-        if positionMs == lastSavedPositionMs && !completed { return true }
+        if positionMs == lastSavedPositionMs && !completed { return nil }
 
         // Update the on-disk snapshot first so the offline UI reflects the
         // playhead even when the server write is queued.
@@ -947,6 +996,9 @@ final class PlaybackController: ObservableObject {
             completed: completed,
             last_played_at: nil
         ))
+        // Not known until this one is accepted, so that going back to the
+        // position of the last save meanwhile is saved too.
+        lastSavedPositionMs = -1
 
         // Without a player session token we can't write to the server. Queue
         // locally and bail; the queue flushes on the next successful claim/save.
@@ -958,53 +1010,78 @@ final class PlaybackController: ObservableObject {
                 durationMs: durationMs,
                 completed: completed
             )
-            return false
+            return nil
         }
 
-        let sentAt = Date()
-        do {
-            try await client.saveProgress(
-                episodeId: episode.id,
-                playerToken: token,
-                positionMs: positionMs,
-                durationMs: durationMs,
-                completed: completed
-            )
-            discardSupersededPendingProgress(episodeId: episode.id, sentAt: sentAt)
-            noteProgressSynced(by: client)
-            lastSavedPositionMs = positionMs
-            isOffline = false
-            if completed { completionTick &+= 1 }
-            if lastTickedEpisodeId != episode.id {
-                lastTickedEpisodeId = episode.id
-                currentEpisodeTick &+= 1
+        let write = (episodeId: episode.id, number: latestWrite.number + 1)
+        latestWrite = write
+        let signOuts = self.signOuts
+        return sendInOrder { [self] in
+            if latestWrite != write, latestWrite.episodeId == episode.id, !completed {
+                return false
             }
-            await flushPendingProgress(client: client, playerToken: token)
-            return true
-        } catch APIError.sessionDisplaced {
-            handleDisplacement()
-            return false
-        } catch APIError.unauthorized {
-            auth.logout()
-            return false
-        } catch APIError.transport(let urlError) where urlError.code == .cancelled {
-            // The task making this write was cancelled (sign-out, pause, or an
-            // episode swap), which says nothing about the network. Queueing it
-            // would leave an entry behind after sign-out cleared the queue.
-            return false
-        } catch APIError.transport {
-            isOffline = true
-            enqueuePendingProgress(
-                episodeId: episode.id,
-                positionMs: positionMs,
-                durationMs: durationMs,
-                completed: completed
-            )
-            return false
-        } catch {
-            // Transient non-transport: keep playing; the next tick or pause retries.
-            return false
+            let sentAt = Date()
+            do {
+                try await client.saveProgress(
+                    episodeId: episode.id,
+                    playerToken: token,
+                    positionMs: positionMs,
+                    durationMs: durationMs,
+                    completed: completed
+                )
+                discardSupersededPendingProgress(episodeId: episode.id, sentAt: sentAt)
+                noteProgressSynced(by: client)
+                if currentEpisode?.id == episode.id, latestWrite == write {
+                    lastSavedPositionMs = positionMs
+                }
+                isOffline = false
+                if completed { completionTick &+= 1 }
+                if lastTickedEpisodeId != episode.id {
+                    lastTickedEpisodeId = episode.id
+                    currentEpisodeTick &+= 1
+                }
+                await flushPendingProgress(client: client, playerToken: token)
+                return true
+            } catch APIError.sessionDisplaced {
+                handleRefusedWrite(playerToken: token)
+                return false
+            } catch APIError.unauthorized {
+                auth.logout()
+                return false
+            } catch APIError.transport {
+                // Signed out while the write was out: the queue was cleared, and
+                // this must not come back into it.
+                guard signOuts == self.signOuts else { return false }
+                isOffline = true
+                enqueuePendingProgress(
+                    episodeId: episode.id,
+                    positionMs: positionMs,
+                    durationMs: durationMs,
+                    completed: completed
+                )
+                return false
+            } catch {
+                // Transient non-transport: keep playing; the next tick or pause retries.
+                return false
+            }
         }
+    }
+
+    /// Sends progress writes one at a time and in order: the server keeps the
+    /// last one that arrives, and an older one arriving late would undo a
+    /// completion. Each is sent from a task of its own, so that stopping what
+    /// asked for it (the periodic timer, an episode swap) does not abandon a
+    /// request already sent. One still waiting at sign-out is dropped.
+    private func sendInOrder(_ send: @escaping @MainActor () async -> Bool) -> Task<Bool, Never> {
+        let previous = lastProgressWrite
+        let signOuts = self.signOuts
+        let write = Task {
+            _ = await previous?.value
+            guard signOuts == self.signOuts else { return false }
+            return await send()
+        }
+        lastProgressWrite = write
+        return write
     }
 
     /// The server accepted a progress write that `client` sent, just now. A
@@ -1040,14 +1117,40 @@ final class PlaybackController: ObservableObject {
     /// episode before it was sent: flushing that entry afterwards would move
     /// the server back to the older position, or undo a completion. An entry
     /// queued while the write was in flight stays.
-    ///
-    /// Known limitation: an entry is dated when its write fails, not when the
-    /// write was made. An older write that is still in flight and fails after
-    /// a newer one was sent therefore survives and is flushed later.
     private func discardSupersededPendingProgress(episodeId: Int, sentAt: Date) {
         pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: sentAt)
     }
 
+    /// Send what is queued, before the server is asked where to resume. Asked
+    /// first, it would answer with the position it had then, playback would
+    /// resume there, and the next write it accepted would drop the queued
+    /// one. (When another device has played the episode since, the queued
+    /// position is the one that stands.)
+    private func sendQueuedProgress(client: APIClient) async {
+        guard let playerToken = auth.playerSessionToken, pendingProgressCount > 0 else { return }
+        _ = await sendInOrder { [self] in
+            await flushPendingProgress(client: client, playerToken: playerToken)
+            return true
+        }.value
+    }
+
+    /// Where an episode was left: what the server says, unless a position is
+    /// still queued here because sending it failed. The server's is then the
+    /// older one, and playing from it would lose the queued one.
+    private func latestProgress(episodeId: Int, client: APIClient) async throws -> ProgressResponse {
+        let progress = try await client.getProgress(episodeId: episodeId)
+        guard let queued = pendingProgressStore?.entries.first(where: { $0.episodeId == episodeId }) else {
+            return progress
+        }
+        return ProgressResponse(
+            position_ms: queued.positionMs,
+            duration_ms: queued.durationMs,
+            completed: queued.completed,
+            last_played_at: nil
+        )
+    }
+
+    /// Only from within `sendInOrder`.
     private func flushPendingProgress(client: APIClient, playerToken: String) async {
         guard let store = pendingProgressStore else { return }
         let pending = store.snapshotForFlush()
@@ -1077,8 +1180,11 @@ final class PlaybackController: ObservableObject {
     }
 
     private func saveCompletion() async {
+        // With no audio loaded, the episode that ended is not the current one
+        // any more: another was opened in the same moment.
         guard sessionState == .active,
               currentEpisode != nil,
+              player.hasLoadedAudio,
               !player.playbackUnsupported else { return }
         // No `playerSessionToken != nil` guard here: the offline-bypass branch
         // in `claimSessionAndPlay` runs the user as `.active` without a token,
@@ -1139,14 +1245,9 @@ final class PlaybackController: ObservableObject {
               let episode = currentEpisode,
               let show = currentShow else { return }
         let existing = cachedSnapshot?.episode.id == episode.id ? cachedSnapshot : nil
-        let progress = progressOverride
-            ?? existing?.progress
-            ?? ProgressResponse(
-                position_ms: resumePositionMs,
-                duration_ms: nil,
-                completed: replayConfirmNeeded,
-                last_played_at: nil
-            )
+        // Nothing is written before the position is known: the next start
+        // offline would take it for where the episode was left.
+        guard let progress = progressOverride ?? existing?.progress else { return }
         let extName = downloadedFileExtensionOverride
             ?? existing?.downloadedFileExtension
         let snapshot = PlaybackSnapshot(

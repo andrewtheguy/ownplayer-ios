@@ -414,8 +414,11 @@ struct StationsView: View {
         Task { [episode, playerToken] in
             guard let client = APIClient(auth: auth) else { return }
             do {
-                try await client.deleteProgress(episodeId: episode.id, playerToken: playerToken)
-                playback.forgetPendingProgress(episodeId: episode.id)
+                try await playback.deleteProgress(
+                    episodeId: episode.id,
+                    client: client,
+                    playerToken: playerToken
+                )
                 if case .loaded(let current) = inProgressState {
                     inProgressState = .loaded(current.filter { $0.id != episode.id })
                 }
@@ -651,9 +654,5 @@ private func lastPlayedDate(for entry: RecentEpisode) -> Date {
 }
 
 private var railCardBackground: Color {
-    #if os(macOS)
-    Color(NSColor.controlBackgroundColor)
-    #else
     Color(.secondarySystemGroupedBackground)
-    #endif
 }

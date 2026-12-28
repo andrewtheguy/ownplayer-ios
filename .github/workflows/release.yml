@@ -1,27 +1,24 @@
 name: Release (Manual)
 
-# Builds the unsigned iOS archive and the Mac app, checks them, packages the Mac
-# app as a signed and notarized .dmg, and attaches them and an unsigned .ipa to a
-# published GitHub release. Like the sibling repos (flextunnel-ios, ezvpn-apple), the tag
+# Builds the unsigned iOS archive, checks it, and attaches it and an unsigned
+# .ipa to a published GitHub release. Like the sibling repos (flextunnel-ios, ezvpn-apple), the tag
 # and title come from the version declared in project.yml
 # (MARKETING_VERSION / CURRENT_PROJECT_VERSION), a run aborts if that tag
 # already exists — so every release needs a version bump — and it is a real
 # release on main, a prerelease from any other branch.
 #
-# The Mac app is signed with Developer ID and notarized, from the andrewtheguy
-# organization's secrets (README.md, Signing the Mac app). The iOS artifacts are
-# unsigned: sign the archive with your own team to install it (xcodebuild
+# The artifacts are unsigned: sign the archive with your own team to install it (xcodebuild
 # -exportArchive on the unzipped .xcarchive), or build a signed .ipa with
 # scripts/create-archive-ios.sh.
 #
 # Manual only. This workflow can run on the self-hosted macvm runners, which
-# admit it by file and ref (this file on main), and it reads the signing key;
-# never give it a pull_request or push trigger.
+# admit it by file and ref (this file on main); never give it a pull_request
+# or push trigger.
 on:
   workflow_dispatch:
     inputs:
       mac_runner:
-        description: "Runner for the macOS jobs: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        description: "Runner for the build: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
         type: choice
         options:
           - macvm
@@ -37,42 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # First, so that a bad certificate or notarization key stops the run before
-  # anything is built or drafted.
-  check-signing:
-    name: Check the signing key
-    runs-on: ${{ inputs.mac_runner }}
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Import the Developer ID certificate and the notarization key
-        env:
-          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
-          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
-          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: ci/gha/import-signing-key.sh
-
-      - name: Check them with Apple
-        env:
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: |
-          scripts/create-dmg-macos.sh --check \
-            --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
-            --key "$RUNNER_TEMP/AuthKey.p8" \
-            --key-id "$ASC_API_KEY_ID" \
-            --issuer "$ASC_API_ISSUER_ID"
-
-      - name: Remove the signing key
-        if: always()
-        run: ci/gha/import-signing-key.sh remove
-
   setup:
-    needs: check-signing
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -159,7 +121,7 @@ jobs:
 
   build:
     needs: setup
-    name: Build unsigned iOS archive and IPA, and signed Mac app
+    name: Build unsigned iOS archive and IPA
     runs-on: ${{ inputs.mac_runner }}
     timeout-minutes: 60
     steps:
@@ -188,41 +150,26 @@ jobs:
         # signature or profile, the Release bundle id, background audio).
         run: ci/ci.sh unsigned
 
-      - name: Build the Mac app unsigned (Release)
-        # Also the job CI runs: an Apple Silicon build with code signing off. It
-        # is signed below, once everything is compiled, so that no build step
-        # runs with the signing key on the machine.
-        run: ci/ci.sh macos
-
-      - name: Check both apps and package the iOS one
+      - name: Check the app and package it
         run: |
           set -euo pipefail
           archive_path="$S3PLAYER_CI_BUILD_DIR/s3player-app-ios-unsigned.xcarchive"
           artifact_dir="$RUNNER_TEMP/s3player-app-artifacts"
           app_path="$archive_path/Products/Applications/s3player-app.app"
-          mac_app_path="$S3PLAYER_CI_BUILD_DIR/DerivedData-macos/Build/Products/Release/s3player-app.app"
           package_root="$RUNNER_TEMP/s3player-app-ipa"
 
-          # The release is tagged from project.yml; both apps must carry the
-          # same version. (A Mac bundle keeps its Info.plist under Contents.)
+          # The release is tagged from project.yml; the app must carry the
+          # same version.
           expected="${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})"
-          for plist in "$app_path/Info.plist" "$mac_app_path/Contents/Info.plist"; do
-            if [[ ! -f "$plist" ]]; then
-              echo "::error::Built app not found: no $plist"
-              exit 1
-            fi
-            short="$(plutil -extract CFBundleShortVersionString raw -o - "$plist")"
-            build="$(plutil -extract CFBundleVersion raw -o - "$plist")"
-            if [[ "$short ($build)" != "$expected" ]]; then
-              echo "::error::$plist reports version $short ($build), not $expected"
-              exit 1
-            fi
-          done
-
-          # Apple Silicon only: the P2P core it links has no Intel slice.
-          mac_archs="$(lipo -archs "$mac_app_path/Contents/MacOS/s3player-app")"
-          if [[ "$mac_archs" != "arm64" ]]; then
-            echo "::error::The Mac app is not an arm64 build (found: $mac_archs)"
+          plist="$app_path/Info.plist"
+          if [[ ! -f "$plist" ]]; then
+            echo "::error::Built app not found: no $plist"
+            exit 1
+          fi
+          short="$(plutil -extract CFBundleShortVersionString raw -o - "$plist")"
+          build="$(plutil -extract CFBundleVersion raw -o - "$plist")"
+          if [[ "$short ($build)" != "$expected" ]]; then
+            echo "::error::$plist reports version $short ($build), not $expected"
             exit 1
           fi
 
@@ -249,40 +196,12 @@ jobs:
             exit 1
           fi
 
-      - name: Import the Developer ID certificate and the notarization key
-        env:
-          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
-          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
-          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: ci/gha/import-signing-key.sh
-
-      - name: Package the Mac app (.dmg, signed and notarized)
-        env:
-          TMPDIR: ${{ runner.temp }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: |
-          scripts/create-dmg-macos.sh \
-            --keychain "$RUNNER_TEMP/app-signing.keychain-db" \
-            --key "$RUNNER_TEMP/AuthKey.p8" \
-            --key-id "$ASC_API_KEY_ID" \
-            --issuer "$ASC_API_ISSUER_ID" \
-            "$S3PLAYER_CI_BUILD_DIR/DerivedData-macos/Build/Products/Release/s3player-app.app" \
-            "$RUNNER_TEMP/s3player-app-artifacts/s3player-app-macos.dmg"
-
-      - name: Remove the signing key
-        if: always()
-        run: ci/gha/import-signing-key.sh remove
-
       - name: Write the checksums
         run: |
           cd "$RUNNER_TEMP/s3player-app-artifacts"
           shasum -a 256 \
             s3player-app-unsigned.ipa \
             s3player-app-ios-unsigned.xcarchive.zip \
-            s3player-app-macos.dmg \
             > SHA256SUMS.txt
 
       - name: Upload artifacts
