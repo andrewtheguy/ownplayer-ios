@@ -26,7 +26,7 @@
 # `device` is not in the default set: it signs, so it only works on a host
 # holding the team's signing key, and the default set has to run anywhere.
 # Nor is `core`: it compiles Rust for two targets, which is minutes, and
-# only matters while ../s3player's crates/s3player-p2p is changing. Name it
+# only matters while ../s3player's crates/s3player-core is changing. Name it
 # first: `ci/ci.sh core simulator smoke`.
 #
 # Which core a job links, the pinned release or a local build, is decided
