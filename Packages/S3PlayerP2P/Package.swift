@@ -3,7 +3,7 @@ import Foundation
 import PackageDescription
 
 // Delivers the P2P client core, libs3player-app.xcframework (the Rust crate
-// crates/s3player-p2p of the sibling ../s3player, built by its build-apple.sh
+// crates/s3player-core of the sibling ../s3player, built by its build-apple.sh
 // and released as libs3player-apple.xcframework.zip), as a Swift package
 // binary target. The app references this package by local path.
 //
@@ -29,8 +29,8 @@ func localBinaryTarget() -> Target? {
 
 let binaryTarget = localBinaryTarget() ?? .binaryTarget(
     name: "libs3player-app",
-    url: "https://github.com/andrewtheguy/s3player/releases/download/v0.1.0/libs3player-apple.xcframework.zip",
-    checksum: "ac6e95f33f93fab0282966ae7c378a94cefbb1ee810e491368f988a2b6d8e5b9"
+    url: "https://github.com/andrewtheguy/s3player/releases/download/v0.1.5/libs3player-apple.xcframework.zip",
+    checksum: "7fe40d21e0b26e3ff0ca3a2aa13ffd09b884ee8d7b1313b2e415aac455f74827"
 )
 
 let package = Package(
