@@ -46,6 +46,7 @@ struct ShowEpisode: Decodable, Hashable, Identifiable {
     let id: Int
     let aired_on: Date
     let time_slot: String?
+    let title: String?
     let show_id: Int
     let show_name: String
     let station: String
@@ -99,14 +100,26 @@ struct Episode: Codable, Hashable, Identifiable {
     let id: Int
     let aired_on: Date
     let time_slot: String?
+    let title: String?
     let s3_key: String
     let chapters: [Chapter]?
+}
+
+extension Episode {
+    /// What the system's Now Playing shows as the title: when the episode
+    /// aired, and its own title where it has one.
+    var nowPlayingTitle: String {
+        [DateFormatter.sharedISODate.string(from: aired_on), formatTimeSlot(time_slot), title ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
 }
 
 struct EpisodeDetail: Codable, Hashable, Identifiable {
     let id: Int
     let aired_on: Date
     let time_slot: String?
+    let title: String?
     let s3_key: String
     let chapters: [Chapter]?
     let show: ShowDetail
@@ -116,6 +129,7 @@ struct EpisodeDetail: Codable, Hashable, Identifiable {
             id: id,
             aired_on: aired_on,
             time_slot: time_slot,
+            title: title,
             s3_key: s3_key,
             chapters: chapters
         )
@@ -153,6 +167,7 @@ struct RecentEpisode: Decodable, Hashable, Identifiable {
     let id: Int
     let aired_on: Date
     let time_slot: String?
+    let title: String?
     let show_id: Int
     let show_name: String
     let station: String

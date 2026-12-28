@@ -48,6 +48,8 @@ schemes:
       config: Debug
     test:
       config: Debug
+      targets:
+        - s3player-app-tests
     profile:
       config: Release
     analyze:
@@ -84,8 +86,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.14"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "0.0.15"
+        CURRENT_PROJECT_VERSION: "15"
         # The ../s3player release the P2P core is pinned to
         # (Packages/S3PlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
@@ -142,3 +144,21 @@ targets:
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  # Unit tests, hosted by the app so they can @testable import it. Run by
+  # `ci/ci.sh unit`.
+  s3player-app-tests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS]
+    sources:
+      - s3player-app-tests
+    dependencies:
+      - target: s3player-app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/s3player-app.app/s3player-app
+        BUNDLE_LOADER: $(TEST_HOST)
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

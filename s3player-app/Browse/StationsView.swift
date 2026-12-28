@@ -498,6 +498,11 @@ private struct RecentRail: View {
     let kind: RailKind
     let onRemove: ((RecentEpisode) -> Void)?
 
+    // Cards in a rail are one height: taller when any of them has a title.
+    private var cardHeight: CGFloat {
+        entries.contains { $0.title != nil } ? 156 : 130
+    }
+
     var body: some View {
         GeometryReader { proxy in
             ScrollView(.horizontal, showsIndicators: true) {
@@ -506,6 +511,7 @@ private struct RecentRail: View {
                         RecentCard(
                             entry: entry,
                             kind: kind,
+                            height: cardHeight,
                             onRemove: onRemove.map { handler in { handler(entry) } }
                         )
                     }
@@ -515,13 +521,14 @@ private struct RecentRail: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
         }
-        .frame(height: 146)
+        .frame(height: cardHeight + 16)
     }
 }
 
 private struct RecentCard: View {
     let entry: RecentEpisode
     let kind: RailKind
+    let height: CGFloat
     let onRemove: (() -> Void)?
     @EnvironmentObject var playback: PlaybackController
     @EnvironmentObject var navigation: NavigationCoordinator
@@ -560,6 +567,12 @@ private struct RecentCard: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+            if let title = entry.title {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
             HStack(spacing: 6) {
                 Text(DateFormatter.sharedISODate.string(from: entry.aired_on))
                 let slot = formatTimeSlot(entry.time_slot)
@@ -574,7 +587,7 @@ private struct RecentCard: View {
             footer
         }
         .padding(14)
-        .frame(width: 240, height: 130, alignment: .topLeading)
+        .frame(width: 240, height: height, alignment: .topLeading)
         .background(railCardBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
@@ -628,9 +641,9 @@ private struct RecentCard: View {
     }
 }
 
-private extension RecentEpisode {
+extension RecentEpisode {
     func synthesizedEpisodeAndShow() -> (episode: Episode, show: ShowDetail) {
-        // PlaybackController only reads episode.id / aired_on / time_slot and show.name,
+        // PlaybackController only reads episode.id / aired_on / time_slot / title and show.name,
         // so the unset fields below are safe placeholders for the rail-driven entry path.
         let show = ShowDetail(
             id: show_id,
@@ -642,6 +655,7 @@ private extension RecentEpisode {
             id: id,
             aired_on: aired_on,
             time_slot: time_slot,
+            title: title,
             s3_key: "",
             chapters: nil
         )

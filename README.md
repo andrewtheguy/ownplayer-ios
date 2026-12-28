@@ -85,7 +85,7 @@ To compile only (no install/launch), drop the last four lines and use `-destinat
 `ci/ci.sh` checks the working tree on a Mac (a macOS VM works: nothing in the default set needs a device or a signing key):
 
 ```sh
-ci/ci.sh                # simulator, smoke, unsigned
+ci/ci.sh                # simulator, smoke, unit, unsigned
 ci/ci.sh --list
 ci/ci.sh device         # opt-in: signed device build
 ```
@@ -94,11 +94,12 @@ ci/ci.sh device         # opt-in: signed device build
 | --- | --- | --- |
 | `simulator` | Debug build for the iOS Simulator (generic destination, so no particular simulator has to be installed) | Yes |
 | `smoke` | Installs the simulator build, launches it and checks it is still running after 5s | Yes |
+| `unit` | The unit tests in `s3player-app-tests`, on the simulator | Yes |
 | `unsigned` | Unsigned Release iOS archive: no signature or profile, the Release bundle id, and the background audio mode in `Info.plist` | Yes |
 | `device` | Signed Debug device build and signature verification (needs `Developer.local.xcconfig` or `S3PLAYER_CI_TEAM`) | No |
 | `core` | Builds the P2P core from the sibling `../s3player` working tree and makes the jobs named after it link that build | No |
 
-Run `simulator` before a standalone `smoke`: smoke uses its existing build, and runs it on the `iPhone 17` simulator; set `S3PLAYER_CI_SIM` to another installed simulator name. Products live under `build/ci/`, or under `S3PLAYER_CI_BUILD_DIR` when set.
+Run `simulator` before a standalone `smoke`: smoke uses its existing build. `smoke` and `unit` run on the `iPhone 17` simulator; set `S3PLAYER_CI_SIM` to another installed simulator name. Products live under `build/ci/`, or under `S3PLAYER_CI_BUILD_DIR` when set.
 
 From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree, the sibling `../s3player` (for the `core` job) and `../devtools` to the Mac build host and runs `ci/ci.sh` there, streaming the output back (`--sync-only` and `--shell` push without running).
 
@@ -111,7 +112,7 @@ gh workflow run ci.yml                              # on main, self-hosted macvm
 gh workflow run ci.yml --ref <branch> -f mac_runner=macos-latest
 ```
 
-`mac_runner` is `macvm` by default (the self-hosted Macs, which only take this workflow's runs from `main`); pick `macos-latest` for a run from another branch or when they are down. `smoke` stays local: it leaves a booted simulator with the app installed, which a shared runner must not keep.
+`mac_runner` is `macvm` by default (the self-hosted Macs, which only take this workflow's runs from `main`); pick `macos-latest` for a run from another branch or when they are down. `smoke` and `unit` stay local: they leave a booted simulator with the app installed, which a shared runner must not keep.
 
 ## Releases
 
