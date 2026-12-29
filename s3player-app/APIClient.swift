@@ -38,7 +38,7 @@ enum APIError: Error, LocalizedError {
 struct APIClient {
     // The one API version this app speaks. The server serves a single version
     // and answers 400 for any other, so this moves in step with API_PREFIX in
-    // ../s3player/src/server.rs.
+    // ../s3player/crates/s3player-core/src/lib.rs.
     static let apiBase = "api/v1"
 
     static let unsupportedAPIVersionMessage =
@@ -47,6 +47,20 @@ struct APIClient {
     /// The URL of an API path such as `shows/stations` on `host`.
     static func apiURL(host: URL, path: String) -> URL {
         host.appendingPathComponent(apiBase).appendingPathComponent(path)
+    }
+
+    static func apiURL(host: URL, path: String, queryItems: [URLQueryItem]) -> URL? {
+        guard !queryItems.isEmpty else { return apiURL(host: host, path: path) }
+        var components = URLComponents(
+            url: apiURL(host: host, path: path),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = queryItems
+        // URLComponents leaves a plus as it is, which the server reads as a
+        // space: the key of an upload may have one.
+        let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        components?.percentEncodedQuery = query
+        return components?.url
     }
 
     let host: URL
@@ -125,8 +139,31 @@ struct APIClient {
         try await get("shows/episodes/\(episodeId)/chapter_summaries")
     }
 
-    func audioStreamURL(episodeId: Int) -> URL? {
-        Self.apiURL(host: host, path: "shows/episodes/\(episodeId)/audio")
+    func listUploads() async throws -> UploadsResponse {
+        try await get("uploads")
+    }
+
+    func audioStreamURL(track: TrackID) -> URL? {
+        Self.audioStreamURL(host: host, track: track)
+    }
+
+    static func audioStreamURL(host: URL, track: TrackID) -> URL? {
+        switch track {
+        case .episode(let id):
+            return apiURL(host: host, path: "shows/episodes/\(id)/audio")
+        case .upload(let key):
+            return apiURL(host: host, path: "uploads/audio", queryItems: [URLQueryItem(name: "key", value: key)])
+        }
+    }
+
+    /// Where a track's saved position is, for reading and writing it.
+    private static func progressEndpoint(_ track: TrackID) -> (path: String, queryItems: [URLQueryItem]) {
+        switch track {
+        case .episode(let id):
+            return ("player/episodes/\(id)/progress", [])
+        case .upload(let key):
+            return ("uploads/progress", [URLQueryItem(name: "key", value: key)])
+        }
     }
 
     var authorizationHeaders: [String: String] {
@@ -135,8 +172,9 @@ struct APIClient {
 
     var bearerToken: String { token }
 
-    func getProgress(episodeId: Int) async throws -> ProgressResponse {
-        try await get("player/episodes/\(episodeId)/progress")
+    func getProgress(track: TrackID) async throws -> ProgressResponse {
+        let endpoint = Self.progressEndpoint(track)
+        return try await get(endpoint.path, queryItems: endpoint.queryItems)
     }
 
     func listRecentCompleted(limit: Int = 10) async throws -> RecentResponse {
@@ -167,20 +205,22 @@ struct APIClient {
     }
 
     func saveProgress(
-        episodeId: Int,
+        track: TrackID,
         playerToken: String,
         positionMs: Int,
         durationMs: Int?,
         completed: Bool
     ) async throws {
+        let endpoint = Self.progressEndpoint(track)
         let _: EmptyResponse = try await post(
-            "player/episodes/\(episodeId)/progress",
+            endpoint.path,
             body: ProgressRequest(
                 position_ms: positionMs,
                 duration_ms: durationMs,
                 completed: completed
             ),
-            playerSessionToken: playerToken
+            playerSessionToken: playerToken,
+            queryItems: endpoint.queryItems
         )
     }
 
@@ -219,13 +259,15 @@ struct APIClient {
     private func post<Body: Encodable, T: Decodable>(
         _ path: String,
         body: Body?,
-        playerSessionToken: String?
+        playerSessionToken: String?,
+        queryItems: [URLQueryItem] = []
     ) async throws -> T {
         let request = try makeRequest(
             path: path,
             method: "POST",
             body: body,
-            playerSessionToken: playerSessionToken
+            playerSessionToken: playerSessionToken,
+            queryItems: queryItems
         )
         return try await execute(request)
     }
@@ -237,12 +279,7 @@ struct APIClient {
         playerSessionToken: String?,
         queryItems: [URLQueryItem] = []
     ) throws -> URLRequest {
-        var components = URLComponents(
-            url: Self.apiURL(host: host, path: path),
-            resolvingAgainstBaseURL: false
-        )
-        components?.queryItems = queryItems.isEmpty ? nil : queryItems
-        guard let url = components?.url else {
+        guard let url = Self.apiURL(host: host, path: path, queryItems: queryItems) else {
             throw APIError.invalidHost
         }
         var request = URLRequest(url: url)

@@ -141,6 +141,107 @@ struct EpisodesResponse: Decodable {
     let episodes: [Episode]
 }
 
+/// An audio file of the user's own, kept on the server. Its key is its only
+/// name there. It is added and deleted from the other clients; this app plays it.
+struct Upload: Codable, Hashable {
+    let key: String
+    let filename: String
+    // A full timestamp, which CatalogDecoder does not parse: kept as it came,
+    // like RecentEpisode.last_played_at.
+    let uploaded_at: String
+}
+
+extension Upload {
+    /// When it was uploaded, in this device's time: "Uploaded 2026-05-01 09:30".
+    var uploadedText: String {
+        guard let date = parseTimestamp(uploaded_at) else { return "" }
+        return "Uploaded \(DateFormatter.sharedLocalMinute.string(from: date))"
+    }
+}
+
+/// An upload as the list has it: with where it was left.
+struct ListedUpload: Decodable, Hashable, Identifiable {
+    let key: String
+    let filename: String
+    let uploaded_at: String
+    let position_ms: Int
+    let duration_ms: Int?
+    let completed: Bool
+    let last_played_at: String?
+
+    var id: String { key }
+
+    var upload: Upload {
+        Upload(key: key, filename: filename, uploaded_at: uploaded_at)
+    }
+}
+
+struct UploadsResponse: Decodable {
+    /// The oldest first.
+    let uploads: [ListedUpload]
+    /// There are more than the server lists, and the newest are missing.
+    let truncated: Bool
+}
+
+/// What tells one track from another, on the server and on disk.
+enum TrackID: Codable, Hashable {
+    case episode(Int)
+    /// An upload's key.
+    case upload(String)
+}
+
+/// What is played: an episode of a show, or an upload.
+enum Track: Codable, Hashable {
+    case episode(Episode, show: ShowDetail)
+    case upload(Upload)
+
+    var id: TrackID {
+        switch self {
+        case .episode(let episode, _): return .episode(episode.id)
+        case .upload(let upload): return .upload(upload.key)
+        }
+    }
+
+    /// What messages call it.
+    var noun: String {
+        switch self {
+        case .episode: return "episode"
+        case .upload: return "upload"
+        }
+    }
+
+    /// The show's name, or the file's.
+    var name: String {
+        switch self {
+        case .episode(_, let show): return show.name
+        case .upload(let upload): return upload.filename
+        }
+    }
+
+    /// The chapters known without asking the server. An upload has none.
+    var chapters: [Chapter] {
+        switch self {
+        case .episode(let episode, _): return episode.chapters ?? []
+        case .upload: return []
+        }
+    }
+
+    /// The two lines of the system's Now Playing.
+    var nowPlayingTitle: String {
+        switch self {
+        case .episode(let episode, _): return episode.nowPlayingTitle
+        case .upload(let upload): return upload.filename
+        }
+    }
+
+    var nowPlayingArtist: String {
+        switch self {
+        case .episode(_, let show): return show.name
+        case .upload(let upload): return upload.uploadedText
+        }
+    }
+}
+
 struct ClaimResponse: Decodable {
     let session_token: String
 }
@@ -151,9 +252,11 @@ struct ProgressRequest: Encodable {
     let completed: Bool
 }
 
-/// What the server says of itself, for the status sheet.
+/// What the server says of itself.
 struct ServerStatus: Decodable {
     let version: String
+    /// It has a bucket for uploads.
+    let uploads_enabled: Bool
 }
 
 struct ProgressResponse: Codable, Hashable {

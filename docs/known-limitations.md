@@ -1,10 +1,12 @@
 # Known limitations
 
-Rare timing cases in sign-out and progress sync that are accepted, not handled:
+Rare cases in sign-out, progress sync and uploads that are accepted, not handled:
 
 - **A late response from an earlier session.** A 401 or 400 that arrives for a request made before a sign-out ends the current session, even if it is a new one on another host.
 - **A version change between the progress lookup and the audio download.** The audio downloader does not treat a 400 as a version mismatch. It reports a download failure, and the next API request ends the session.
 - **A save answered after signing back in to the same server.** The status sheet's "Last synced" time is cleared at sign-out, and a save the server accepts afterwards is recorded only if the sign-in then has the token and the host the save was sent with. Another server, or another password, does not; neither does any new P2P sign-in, whose bridge address is new at every start. Signing back in to the same server by URL does: a save still pending at sign-out that succeeds after that is recorded, so the time shown is from before the sign-in, until the next save replaces it. That server did accept it.
+- **A deleted track after a relaunch.** The server answers for an episode or upload it no longer has as for one never played. The app learns that it is gone from a refused progress write and then keeps its own position, but does not remember it across launches. Relaunched with no position waiting to be sent, it plays the copy on the device from the beginning.
+- **Two uploads whose names differ only in Unicode form.** The server tells upload keys apart by their bytes, but Swift compares strings by canonical equivalence. Two files uploaded in the same second, under names that look the same but are encoded differently (NFC and NFD), are one upload to the app: their rows and a queued position can be mixed up.
 
 ## P2P (experimental)
 

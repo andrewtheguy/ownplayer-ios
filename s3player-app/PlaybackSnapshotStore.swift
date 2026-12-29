@@ -9,8 +9,7 @@ import Foundation
 import os
 
 struct PlaybackSnapshot: Codable, Hashable {
-    var episode: Episode
-    var show: ShowDetail
+    var track: Track
     var chapters: [Chapter]
     var progress: ProgressResponse
     var downloadedFileExtension: String?
@@ -18,7 +17,7 @@ struct PlaybackSnapshot: Codable, Hashable {
 }
 
 struct PendingProgressEntry: Codable, Hashable {
-    let episodeId: Int
+    let track: TrackID
     let positionMs: Int
     let durationMs: Int?
     let completed: Bool
@@ -32,7 +31,7 @@ final class PlaybackSnapshotStore {
         let payload: PlaybackSnapshot
     }
 
-    private static let currentVersion = 1
+    private static let currentVersion = 2
     private let fileURL: URL
     // Snapshot dates include `updatedAt` (a full timestamp) alongside
     // `Episode.aired_on` (date-only). Use ISO 8601 so the timestamp survives
@@ -109,28 +108,28 @@ final class PendingProgressStore {
     }
 
     func append(_ entry: PendingProgressEntry) {
-        // Keep the queue compact: only the most-recent entry per episodeId
+        // Keep the queue compact: only the most-recent entry per track
         // matters because the server upserts.
-        entries.removeAll { $0.episodeId == entry.episodeId }
+        entries.removeAll { $0.track == entry.track }
         entries.append(entry)
         persist()
     }
 
-    /// Returns the latest entry per episode (most recent wins). Order is by
-    /// `recordedAt` ascending so the oldest pending episode is flushed first.
+    /// Returns the latest entry per track (most recent wins). Order is by
+    /// `recordedAt` ascending so the oldest pending track is flushed first.
     func snapshotForFlush() -> [PendingProgressEntry] {
-        var latest: [Int: PendingProgressEntry] = [:]
+        var latest: [TrackID: PendingProgressEntry] = [:]
         for entry in entries {
-            if let existing = latest[entry.episodeId], existing.recordedAt >= entry.recordedAt {
+            if let existing = latest[entry.track], existing.recordedAt >= entry.recordedAt {
                 continue
             }
-            latest[entry.episodeId] = entry
+            latest[entry.track] = entry
         }
         return latest.values.sorted { $0.recordedAt < $1.recordedAt }
     }
 
-    func remove(episodeId: Int, recordedAtOrBefore date: Date) {
-        entries.removeAll { $0.episodeId == episodeId && $0.recordedAt <= date }
+    func remove(track: TrackID, recordedAtOrBefore date: Date) {
+        entries.removeAll { $0.track == track && $0.recordedAt <= date }
         persist()
     }
 

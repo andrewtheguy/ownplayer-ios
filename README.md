@@ -160,20 +160,24 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 
 ### Browse
 
-- **Home (`StationsView`)** — three sections, in order, hidden when empty:
+- **Home (`StationsView`)** — in order:
   - **Continue listening** — incomplete episodes from `GET /api/v1/player/in-progress`, with a horizontal rail of cards showing show name, date, time slot, and a position/duration progress bar.
   - **Recently played** — completed episodes from `GET /api/v1/player/recent-completed`, with a "Played" badge.
+  - **Uploads** — a row linking to the uploads, when the server has a bucket for them (`uploads_enabled` in `GET /api/v1/status`).
   - **Stations** — list rows linking into the per-station show list.
   - Rails refresh whenever the home screen reappears (e.g. when popping back from the player); pull-to-refresh refreshes everything.
 - Drilling: `ShowsView` → `MonthsView` (year-grouped sections, months as `01`…`12`) → `EpisodesView` (rows with `yyyy-MM-dd` date + `HH:MM–HH:MM` time slot).
 - Tapping an episode in `EpisodesView` opens an episode details screen first, which loads chapter data from `GET /api/v1/shows/episodes/{id}` and exposes a **Play Episode** CTA.
 - Tapping a Home rail card still swaps straight into the player.
+- **Uploads (`UploadsView`)** — audio files of the user's own from `GET /api/v1/uploads`, newest first, each with when it was uploaded and where it was left. Tapping one plays it. They are added and deleted from the desktop client or the website, not from here, and are not in the home rails.
 
 ### Player
 
 - The episode details screen calls `GET /api/v1/shows/episodes/{id}` to show chapter metadata before playback starts.
 - Downloads the whole audio file from `GET /api/v1/shows/episodes/{id}/audio` (the server's stream proxy, with the bearer token) into the app's cache and plays the local copy with `AVPlayer`.
 - Reads `GET /api/v1/player/episodes/{id}/progress` on entry; if not completed, auto-seeks to the saved position.
+- An upload is played the same way, from `GET /api/v1/uploads/audio` and `GET /api/v1/uploads/progress`: resume, offline copy, queued progress, completion and replay. It has no details screen and no chapters. A file iOS cannot open (an `.ogg` that holds Vorbis rather than Opus, for one) is shown as one that cannot be played.
+- The length of the file is read precisely (`AVURLAssetPreferPreciseDurationAndTimingKey`), because an MP3 need not state it and the estimate can be far off. A long one takes a moment more to open.
 - Transport controls: `−15s` / Play-Pause / `+30s`, plus a draggable scrubber and elapsed-of-total time.
 - **Chapter view**, as on the website: when the episode has chapters the scrubber covers one chapter at a time — the slider runs from that chapter's start to its end, with the chapter's title under it. ◀ / ▶ step to the neighbouring chapters without seeking (the slider dims while the playhead is elsewhere; dragging it seeks into the chapter shown), and the scrubber follows playback from one chapter to the next. **Show full timeline** / **Show chapter view** switch between this and the whole-episode scrubber. Tapping a row in the chapter list seeks to that chapter.
 - **Lock screen / Control Center / AirPlay** show the same metadata and controls via `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`. `UIBackgroundModes = audio` (in `Info.plist`) lets playback continue when the app is backgrounded or the device is locked.
@@ -188,8 +192,8 @@ The backend allows exactly one active player session at a time. The app:
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Asks again, without waiting for the heartbeat, at the two moments a stale token would otherwise go unnoticed: when the app comes back to the front (iOS stops the heartbeat with the app), and before audio starts, whatever asked for it: Play in the app, an episode that finished loading, the lock screen or a headset, the end of an interruption. On 409 nothing plays and the player offers **Take Over**; with no answer within 5s (offline; over P2P 10s, which includes connecting) audio starts anyway and the next progress write settles it. One start waits at a time, and a Pause from the lock screen or a headset, another episode, or **Mark as completed** withdraws it. The start right after a claim is not checked again.
 - With no token and no network, **Start Playback** on an episode whose audio is on disk plays it without a session and queues its progress. If the server answers while that episode is being prepared, it is left ready and **Start Playback** claims as usual. Known limit: once it plays, nothing claims the session when the network comes back; the queue is sent with the next claim (another episode, a takeover, or a relaunch).
-- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
-- A write that fails for a network reason is queued, one entry per episode. The queue is sent after the next write the server accepts, and before the server is asked where an episode resumes, so a position reached offline is the one playback resumes from. An entry the server answers with 404 (the episode is gone) or 422 is dropped; removing an episode from Continue listening drops its entry too.
+- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST` (`/api/v1/player/episodes/{id}/progress`, or `/api/v1/uploads/progress` for an upload) with `completed: true`.
+- A write that fails for a network reason is queued, one entry per episode or upload. The queue is sent after the next write the server accepts, and before the server is asked where to resume, so a position reached offline is the one playback resumes from. An entry the server answers with 404 (the episode or upload is gone) or 422 is dropped; when a 404 is for the track being played, the app says it is no longer on the server, plays on from the position it has itself, and sends no more for it. Removing an episode from Continue listening drops its entry too.
 
 ## Architecture
 
@@ -199,9 +203,9 @@ The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust 
 - **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch) and the iroh key of a P2P sign-in (made for the sign-in attempt, kept in `UserDefaults` from when it succeeds until sign-out, so the session is the same endpoint each time it starts); starts the P2P session at launch and again after the app has sat in the background with nothing playing, where iOS suspends it; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
 - **`P2PCore`** — the wrapper around the Rust core's C interface: makes the key a sign-in's sessions run under, starts and stops the P2P session, whose loopback bridge is the host everything else talks to, tells it when the network changes, and reads a snapshot of its connection's paths for the status sheet. Nothing else in the app knows which transport is in use.
 - **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
-- **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.
-- **`PlaybackController`** — one instance for the whole app. Owns the current episode, the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
-- **`AudioDownloader`** — downloads an episode's file into the app's cache with the bearer token.
+- **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails and the uploads. Each loads its own data through `APIClient`.
+- **`PlaybackController`** — one instance for the whole app. Owns the current track (`Track`: an episode or an upload), the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
+- **`AudioDownloader`** — downloads a track's file into the app's cache with the bearer token.
 - **`AudioPlayerViewModel`** — the `AVPlayer` wrapper: prepare/seek/skip, time observation, and the lock-screen / Control Center metadata and remote commands.
 - **Now Playing UI** — a mini bar above every screen and a full-screen sheet, both driven by `PlaybackController`.
 - **Status sheet** — "Status" in the "…" menu: the app's and the server's version, when the server last accepted a progress write from this app (and how many are waiting to be sent), and the connection: the API URL, or over P2P the server's endpoint ID and the iroh connection's paths, direct or through a relay. Each of the three is a snapshot taken when the sheet opens. A button on its section takes that one again, and Refresh takes all three. Only the version's button asks the server, and over P2P it reads the paths again afterwards, since a request can open or change the connection; the other two buttons change nothing but their own section.
@@ -215,7 +219,7 @@ The server serves one API version at a time and answers 400 for any other. The a
 | Method | Path | Notes |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/login` | Site password → bearer token. |
-| `GET` | `/api/v1/status` | The server's version, for the status sheet. |
+| `GET` | `/api/v1/status` | The server's version, for the status sheet, and whether it has uploads, for the home screen. |
 | `GET` | `/api/v1/shows/stations` | Home stations list. |
 | `GET` | `/api/v1/shows/stations/{station}/shows` | Per-station shows. |
 | `GET` | `/api/v1/shows/favorites` | Favorite shows on the home screen. |
@@ -231,12 +235,16 @@ The server serves one API version at a time and answers 400 for any other. The a
 | `POST` | `/api/v1/player/session/validate` | Detect displacement. Session-protected. |
 | `POST` | `/api/v1/player/episodes/{id}/progress` | Periodic + on pause/exit; `completed: true` on natural end or **Mark as completed**. Session-protected. |
 | `DELETE` | `/api/v1/player/episodes/{id}/progress` | Remove an episode from Continue listening. Session-protected. |
+| `GET` | `/api/v1/uploads` | Uploads with their saved positions. |
+| `GET` | `/api/v1/uploads/audio?key=` | An upload's file, downloaded whole before playback. |
+| `GET` | `/api/v1/uploads/progress?key=` | An upload's resume offset. |
+| `POST` | `/api/v1/uploads/progress?key=` | As for an episode. Session-protected. |
 | `GET` | `/api/v1/player/in-progress` | Continue-listening rail. |
 | `GET` | `/api/v1/player/recent-completed` | Recently-played rail. |
 
 ## Known limitations
 
-Rare timing cases in sign-out and progress sync that are accepted, not handled, and the limits of the experimental P2P mode, are listed in [docs/known-limitations.md](docs/known-limitations.md).
+Rare cases in sign-out, progress sync and uploads that are accepted, not handled, and the limits of the experimental P2P mode, are listed in [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Distribution
 
