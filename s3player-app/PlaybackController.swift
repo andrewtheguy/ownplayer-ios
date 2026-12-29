@@ -581,20 +581,25 @@ final class PlaybackController: ObservableObject {
         isExpanded = true
     }
 
-    // Claiming takes playback from another device: not for a file that cannot
-    // be played here.
+    /// Claiming takes playback from another device: not for a file that cannot
+    /// be played here, or is still being opened to find out. With no audio
+    /// loaded there is nothing to wait for.
+    var canClaimSession: Bool {
+        !player.isLoading && !player.playbackUnsupported
+    }
+
     func requestActivate() {
-        guard !player.playbackUnsupported else { return }
+        guard canClaimSession else { return }
         Task { await self.activateAndPlay() }
     }
 
     func requestTakeOver() {
-        guard !player.playbackUnsupported else { return }
+        guard canClaimSession else { return }
         Task { await self.takeOver() }
     }
 
     func requestClaimSession() {
-        guard !player.playbackUnsupported else { return }
+        guard canClaimSession else { return }
         Task { await self.claimSessionOnly() }
     }
 
@@ -632,9 +637,9 @@ final class PlaybackController: ObservableObject {
             cachedChapters = track.chapters
             currentAudioFormat = nil
             replayingTrack = nil
+            goneTrack = nil
         }
         loadError = nil
-        goneTrack = nil
         replayConfirmNeeded = false
         resumePositionMs = 0
         lastSavedPositionMs = -1
@@ -1011,7 +1016,11 @@ final class PlaybackController: ObservableObject {
         // Not known until this one is accepted, so that going back to the
         // position of the last save meanwhile is saved too.
         lastSavedPositionMs = -1
-        if track == goneTrack { return nil }
+        if track == goneTrack {
+            // Shown again when a claim or a new start has cleared it.
+            loadError = goneMessage
+            return nil
+        }
 
         // Without a player session token we can't write to the server. Queue
         // locally and bail; the queue flushes on the next successful claim/save.
@@ -1074,11 +1083,7 @@ final class PlaybackController: ObservableObject {
                 )
                 return false
             } catch APIError.notFound {
-                if currentTrackID == track {
-                    goneTrack = track
-                    isOffline = false
-                    loadError = "This \(currentNoun) is no longer on the server. Your position is not saved."
-                }
+                noteGone(track, by: client)
                 return false
             } catch {
                 // Transient non-transport: keep playing; the next tick or pause retries.
@@ -1111,11 +1116,28 @@ final class PlaybackController: ObservableObject {
     /// with one password, on any server. That leaves signing back in to the
     /// same server by URL: see docs/known-limitations.md.
     private func noteProgressSynced(by client: APIClient) {
-        guard auth.token == client.bearerToken,
-              auth.host == client.host.absoluteString else { return }
+        guard isSignedIn(as: client) else { return }
         let now = Date()
         lastProgressSyncedAt = now
         UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
+    }
+
+    private func isSignedIn(as client: APIClient) -> Bool {
+        auth.token == client.bearerToken && auth.host == client.host.absoluteString
+    }
+
+    /// The server answered a write that `client` sent for `track` with 404. An
+    /// answer from an earlier sign-in says nothing about this one, where the
+    /// same id may be another episode.
+    private func noteGone(_ track: TrackID, by client: APIClient) {
+        guard currentTrackID == track, isSignedIn(as: client) else { return }
+        goneTrack = track
+        isOffline = false
+        loadError = goneMessage
+    }
+
+    private var goneMessage: String {
+        "This \(currentNoun) is no longer on the server. Your position is not saved."
     }
 
     private func enqueuePendingProgress(
@@ -1156,9 +1178,14 @@ final class PlaybackController: ObservableObject {
 
     /// Where a track was left: what the server says, unless a position is
     /// still queued here because sending it failed. The server's is then the
-    /// older one, and playing from it would lose the queued one.
+    /// older one, and playing from it would lose the queued one. For a track
+    /// it no longer has, it answers as for one never played: the position is
+    /// then the one kept here.
     private func latestProgress(track: TrackID, client: APIClient) async throws -> ProgressResponse {
         let progress = try await client.getProgress(track: track)
+        if track == goneTrack, let snapshot = cachedSnapshot, snapshot.track.id == track {
+            return snapshot.progress
+        }
         guard let queued = pendingProgressStore?.entries.first(where: { $0.track == track }) else {
             return progress
         }
@@ -1186,10 +1213,14 @@ final class PlaybackController: ObservableObject {
                 store.remove(track: entry.track, recordedAtOrBefore: entry.recordedAt)
                 noteProgressSynced(by: client)
                 if entry.completed { completionTick &+= 1 }
-            } catch APIError.notFound, APIError.http(422) {
-                // The server will never take this one: the track is gone
-                // from it, or it refuses the values. Kept, it would be sent
-                // again with every save and hold back the entries behind it.
+            } catch APIError.notFound {
+                // The track is gone from the server, which will never take
+                // this one. Kept, it would be sent again with every save and
+                // hold back the entries behind it.
+                store.remove(track: entry.track, recordedAtOrBefore: entry.recordedAt)
+                noteGone(entry.track, by: client)
+            } catch APIError.http(422) {
+                // Nor this one: the server refuses the values.
                 store.remove(track: entry.track, recordedAtOrBefore: entry.recordedAt)
             } catch {
                 // Anything else may pass (no network, a session to claim

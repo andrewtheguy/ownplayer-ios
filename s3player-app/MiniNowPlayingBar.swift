@@ -235,7 +235,7 @@ struct MiniNowPlayingBar: View {
                 .buttonStyle(.borderedProminent)
                 .tint(controller.sessionState == .displaced ? .orange : .accentColor)
                 .controlSize(.small)
-                .disabled(player.playbackUnsupported)
+                .disabled(!controller.canClaimSession)
                 .accessibilityLabel("Take over playback session")
             case .activating:
                 ProgressView()
