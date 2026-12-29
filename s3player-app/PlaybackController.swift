@@ -88,6 +88,10 @@ final class PlaybackController: ObservableObject {
     /// writes it as incomplete behind its completion: not the pause a manual
     /// one causes, and not another track opened meanwhile.
     private var completingTrack: TrackID?
+    /// The current track, once the server has answered a write for it with
+    /// 404: it was deleted while its local copy plays on. Nothing more is
+    /// sent for it, and its end counts as recorded.
+    private var goneTrack: TrackID?
     /// The last progress write asked for, which the next one waits for
     /// (`sendInOrder`).
     private var lastProgressWrite: Task<Bool, Never>?
@@ -490,9 +494,10 @@ final class PlaybackController: ObservableObject {
         }
         // Recorded by the server, or offline: the snapshot says completed and
         // the entry is queued, so the track is finished as far as the user
-        // is concerned. A failure while online (a displacement, a server
-        // error) is neither.
-        let recorded = succeeded || isOffline
+        // is concerned. So it is when the server no longer has the track, and
+        // no retry can record it. Another failure while online (a
+        // displacement, a server error) is neither.
+        let recorded = succeeded || isOffline || (track != nil && track == goneTrack)
         guard currentTrackID == track else { return recorded }
         if recorded {
             replayConfirmNeeded = true
@@ -576,15 +581,20 @@ final class PlaybackController: ObservableObject {
         isExpanded = true
     }
 
+    // Claiming takes playback from another device: not for a file that cannot
+    // be played here.
     func requestActivate() {
+        guard !player.playbackUnsupported else { return }
         Task { await self.activateAndPlay() }
     }
 
     func requestTakeOver() {
+        guard !player.playbackUnsupported else { return }
         Task { await self.takeOver() }
     }
 
     func requestClaimSession() {
+        guard !player.playbackUnsupported else { return }
         Task { await self.claimSessionOnly() }
     }
 
@@ -624,6 +634,7 @@ final class PlaybackController: ObservableObject {
             replayingTrack = nil
         }
         loadError = nil
+        goneTrack = nil
         replayConfirmNeeded = false
         resumePositionMs = 0
         lastSavedPositionMs = -1
@@ -1000,6 +1011,7 @@ final class PlaybackController: ObservableObject {
         // Not known until this one is accepted, so that going back to the
         // position of the last save meanwhile is saved too.
         lastSavedPositionMs = -1
+        if track == goneTrack { return nil }
 
         // Without a player session token we can't write to the server. Queue
         // locally and bail; the queue flushes on the next successful claim/save.
@@ -1060,6 +1072,13 @@ final class PlaybackController: ObservableObject {
                     durationMs: durationMs,
                     completed: completed
                 )
+                return false
+            } catch APIError.notFound {
+                if currentTrackID == track {
+                    goneTrack = track
+                    isOffline = false
+                    loadError = "This \(currentNoun) is no longer on the server. Your position is not saved."
+                }
                 return false
             } catch {
                 // Transient non-transport: keep playing; the next tick or pause retries.
@@ -1225,6 +1244,7 @@ final class PlaybackController: ObservableObject {
         isExpanded = false
         resumePositionMs = 0
         replayingTrack = nil
+        goneTrack = nil
         lastSavedPositionMs = -1
         lastTickedTrack = nil
         phase = .idle

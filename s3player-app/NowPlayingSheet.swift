@@ -392,6 +392,7 @@ struct NowPlayingSheet: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .tint(.orange)
+                .disabled(player.playbackUnsupported)
             case .inactive:
                 Button { controller.requestActivate() } label: {
                     Label("Start Playback", systemImage: "play.circle.fill")
@@ -399,6 +400,7 @@ struct NowPlayingSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .disabled(player.playbackUnsupported)
             case .activating:
                 Button {} label: {
                     Label("Connecting…", systemImage: "hourglass")

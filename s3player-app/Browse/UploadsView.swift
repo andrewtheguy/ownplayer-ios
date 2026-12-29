@@ -62,8 +62,14 @@ struct UploadsView: View {
         }
     }
 
+    /// Not once it is completed, or when it could not be loaded or played: the
+    /// row then says where it was left.
     private func isNowPlaying(_ entry: ListedUpload) -> Bool {
-        playback.currentTrackID == .upload(entry.key) && playback.sessionState == .active
+        playback.currentTrackID == .upload(entry.key)
+            && playback.sessionState == .active
+            && !playback.replayConfirmNeeded
+            && !playback.player.playbackUnsupported
+            && playback.loadError == nil
     }
 
     /// An upload has no page of its own: it is played, or shown playing.
