@@ -30,6 +30,9 @@ struct ShowRecentEpisodesRouteKey: Hashable {
     let fallbackName: String
 }
 
+/// The uploads' page.
+struct UploadsRouteKey: Hashable {}
+
 struct CountBadge: View {
     let count: Int
 
@@ -86,13 +89,13 @@ func formatMs(_ ms: Int) -> String {
     return String(format: "%d:%02d", minutes, seconds)
 }
 
-private let lastPlayedISOFormatter: ISO8601DateFormatter = {
+private let timestampFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return f
 }()
 
-private let lastPlayedFallbackFormatter: ISO8601DateFormatter = {
+private let timestampFallbackFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime]
     return f
@@ -104,12 +107,12 @@ private let relativeDateFormatter: RelativeDateTimeFormatter = {
     return f
 }()
 
-func parseLastPlayed(_ iso: String) -> Date? {
-    if let date = lastPlayedISOFormatter.date(from: iso) { return date }
-    return lastPlayedFallbackFormatter.date(from: iso)
+func parseTimestamp(_ iso: String) -> Date? {
+    if let date = timestampFormatter.date(from: iso) { return date }
+    return timestampFallbackFormatter.date(from: iso)
 }
 
 func formatRelativeLastPlayed(_ iso: String) -> String {
-    guard let date = parseLastPlayed(iso) else { return "" }
+    guard let date = parseTimestamp(iso) else { return "" }
     return relativeDateFormatter.localizedString(for: date, relativeTo: Date())
 }

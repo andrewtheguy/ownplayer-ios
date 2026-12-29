@@ -172,12 +172,12 @@ struct EpisodeDetailView: View {
     }
 
     private var isCurrentlyPlaying: Bool {
-        playback.currentEpisode?.id == displayedEpisode.id && playback.sessionState == .active
+        playback.currentTrackID == .episode(displayedEpisode.id) && playback.sessionState == .active
     }
 
     private var playButton: some View {
         Button {
-            playback.play(episode: displayedEpisode, show: displayedShow)
+            playback.play(.episode(displayedEpisode, show: displayedShow))
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "play.fill")
@@ -334,7 +334,7 @@ struct EpisodeDetailView: View {
         savedProgress = nil
         do {
             async let detailRequest = client.getEpisodeDetail(episodeId: route.episode.id)
-            async let progressRequest = client.getProgress(episodeId: route.episode.id)
+            async let progressRequest = client.getProgress(track: .episode(route.episode.id))
 
             state = .loaded(try await detailRequest)
 
@@ -385,7 +385,7 @@ struct EpisodeDetailView: View {
         do {
             // Background tick: keep prior savedProgress on transient errors so the
             // UI doesn't flicker between a known state and "not loaded yet".
-            savedProgress = try await client.getProgress(episodeId: route.episode.id)
+            savedProgress = try await client.getProgress(track: .episode(route.episode.id))
         } catch APIError.unauthorized {
             auth.logout()
         } catch {

@@ -43,9 +43,9 @@ struct NowPlayingSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    if let show = controller.currentShow, let episode = controller.currentEpisode {
-                        metadata(show: show, episode: episode)
-                        episodeDetailsLink(show: show, episode: episode)
+                    if let track = controller.currentTrack {
+                        metadata(track)
+                        detailsLink(track)
                     }
                     playbackControls
                     if player.playbackUnsupported {
@@ -69,7 +69,7 @@ struct NowPlayingSheet: View {
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(24)
             }
-            .navigationTitle(controller.currentShow?.name ?? "Now Playing")
+            .navigationTitle(controller.currentTrack?.name ?? "Now Playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -98,37 +98,40 @@ struct NowPlayingSheet: View {
                     browsedChapterIndex = nil
                 }
             }
-            .onChange(of: controller.currentEpisode?.id) { _, _ in
+            .onChange(of: controller.currentTrackID) { _, _ in
                 browsedChapterIndex = nil
             }
             .onAppear {
                 scrubberProgress = displayProgressFraction
                 chapterScrubSeconds = chapterRestingSeconds
             }
-            .task(id: controller.currentEpisode?.id) {
-                await loadChapters(for: controller.currentEpisode?.id)
-                await loadChapterSummaries(for: controller.currentEpisode?.id)
+            .task(id: controller.currentTrackID) {
+                await loadChapters(for: controller.currentTrackID)
+                await loadChapterSummaries(for: controller.currentTrackID)
             }
             .onChange(of: controller.sessionState) { _, newState in
                 // Refetch chapters when the session is (re)claimed so any
                 // server-side edits land at the same moment we sync position.
                 guard newState == .active else { return }
                 Task {
-                    await loadChapters(for: controller.currentEpisode?.id)
-                    await loadChapterSummaries(for: controller.currentEpisode?.id)
+                    await loadChapters(for: controller.currentTrackID)
+                    await loadChapterSummaries(for: controller.currentTrackID)
                 }
             }
         }
     }
 
-    private func loadChapters(for episodeId: Int?) async {
-        guard let episodeId else {
+    private func loadChapters(for track: TrackID?) async {
+        // An upload has neither chapters nor their summaries.
+        guard case .episode(let episodeId) = track else {
             controller.updateCachedChapters([])
             return
         }
         guard let client = APIClient(auth: controller.auth) else { return }
         do {
             let detail = try await client.getEpisodeDetail(episodeId: episodeId)
+            // Another track was opened meanwhile: the answer is not about it.
+            guard controller.currentTrackID == track else { return }
             controller.updateCachedChapters(detail.chapters ?? [])
         } catch APIError.unauthorized {
             controller.auth.logout()
@@ -138,8 +141,8 @@ struct NowPlayingSheet: View {
         }
     }
 
-    private func loadChapterSummaries(for episodeId: Int?) async {
-        guard let episodeId else {
+    private func loadChapterSummaries(for track: TrackID?) async {
+        guard case .episode(let episodeId) = track else {
             chapterSummaries = []
             expandedSummaries = []
             return
@@ -147,6 +150,7 @@ struct NowPlayingSheet: View {
         guard let client = APIClient(auth: controller.auth) else { return }
         do {
             let response = try await client.getChapterSummaries(episodeId: episodeId)
+            guard controller.currentTrackID == track else { return }
             chapterSummaries = response.summaries
             expandedSummaries.formIntersection(response.summaries.map(\.index))
         } catch APIError.unauthorized {
@@ -286,22 +290,27 @@ struct NowPlayingSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func metadata(show: ShowDetail, episode: Episode) -> some View {
+    private func metadata(_ track: Track) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(show.name)
+            Text(track.name)
                 .font(.title2.bold())
-            if let title = episode.title {
+            if case .episode(let episode, _) = track, let title = episode.title {
                 Text(title)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                Text(DateFormatter.sharedISODate.string(from: episode.aired_on))
-                let slot = formatTimeSlot(episode.time_slot)
-                if !slot.isEmpty {
-                    Text("·")
-                        .foregroundStyle(.secondary)
-                    Text(slot)
+                switch track {
+                case .episode(let episode, _):
+                    Text(DateFormatter.sharedISODate.string(from: episode.aired_on))
+                    let slot = formatTimeSlot(episode.time_slot)
+                    if !slot.isEmpty {
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                        Text(slot)
+                    }
+                case .upload(let upload):
+                    Text(upload.uploadedText)
                 }
                 if let format = controller.currentAudioFormat, !format.isEmpty {
                     Text("·")
@@ -322,13 +331,16 @@ struct NowPlayingSheet: View {
         }
     }
 
-    private func episodeDetailsLink(show: ShowDetail, episode: Episode) -> some View {
+    private func detailsLink(_ track: Track) -> some View {
         Button {
-            openEpisodeDetail(show: show, episode: episode)
+            openDetails(of: track)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "list.bullet.rectangle")
-                Text("Show Episode Details")
+                switch track {
+                case .episode: Text("Show Episode Details")
+                case .upload: Text("Show Uploads")
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
             }
@@ -336,19 +348,32 @@ struct NowPlayingSheet: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.tint)
-        .accessibilityHint("Opens episode details and chapters")
+        .accessibilityHint(detailsHint(track))
     }
 
-    private func openEpisodeDetail(show: ShowDetail, episode: Episode) {
-        // Replace the stack so back from EpisodeDetail lands on the show's
-        // month view (matching the drill-through and rail flows).
-        let calendar = Calendar(identifier: .gregorian)
-        let components = calendar.dateComponents([.year, .month], from: episode.aired_on)
-        var path = NavigationPath()
-        if let year = components.year, let month = components.month {
-            path.append(MonthRouteKey(show: show, year: year, month: month))
+    private func detailsHint(_ track: Track) -> String {
+        switch track {
+        case .episode: return "Opens episode details and chapters"
+        case .upload: return "Opens the list of uploads"
         }
-        path.append(EpisodeRouteKey(episode: episode, show: show))
+    }
+
+    private func openDetails(of track: Track) {
+        var path = NavigationPath()
+        switch track {
+        case .episode(let episode, let show):
+            // Replace the stack so back from EpisodeDetail lands on the show's
+            // month view (matching the drill-through and rail flows).
+            let calendar = Calendar(identifier: .gregorian)
+            let components = calendar.dateComponents([.year, .month], from: episode.aired_on)
+            if let year = components.year, let month = components.month {
+                path.append(MonthRouteKey(show: show, year: year, month: month))
+            }
+            path.append(EpisodeRouteKey(episode: episode, show: show))
+        case .upload:
+            // An upload has no page of its own.
+            path.append(UploadsRouteKey())
+        }
         navigation.path = path
         dismiss()
     }
@@ -500,7 +525,7 @@ struct NowPlayingSheet: View {
             || controller.sessionState != .active
             || player.playbackUnsupported
         )
-        .accessibilityLabel("Mark this episode as completed")
+        .accessibilityLabel("Mark this \(noun) as completed")
     }
 
     @ViewBuilder
@@ -731,12 +756,22 @@ struct NowPlayingSheet: View {
         return "--:--"
     }
 
+    /// What messages call the current track.
+    private var noun: String { controller.currentTrack?.noun ?? "track" }
+
+    private var replayText: String {
+        let reset = "You've finished this \(noun). Replay from the beginning to listen again — this resets the saved position"
+        // Uploads are not in Continue listening.
+        if case .upload = controller.currentTrack { return reset + "." }
+        return reset + " and moves it back to Continue listening."
+    }
+
     private var unplayableBanner: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Cannot play this episode", systemImage: "exclamationmark.triangle.fill")
+            Label("Cannot play this \(noun)", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.red)
-            Text("The audio file does not report a finite duration, so progress and completion can't be tracked. Playback is disabled.")
+            Text("The audio file could not be opened or does not report a finite duration, so progress and completion can't be tracked. Playback is disabled.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -754,10 +789,10 @@ struct NowPlayingSheet: View {
 
     private var replayConfirmBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Episode already completed", systemImage: "checkmark.circle.fill")
+            Label("\(noun.capitalized) already completed", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.orange)
-            Text("You've finished this episode. Replay from the beginning to listen again — this resets the saved position and moves it back to Continue listening.")
+            Text(replayText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Button { controller.confirmReplay() } label: {

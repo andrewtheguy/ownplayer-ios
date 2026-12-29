@@ -19,7 +19,7 @@ struct MiniNowPlayingBar: View {
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            if controller.currentEpisode != nil {
+            if controller.currentTrack != nil {
                 progressBar
             }
             HStack(spacing: 12) {
@@ -36,7 +36,7 @@ struct MiniNowPlayingBar: View {
 
     @ViewBuilder
     private var metadataBlock: some View {
-        if let show = controller.currentShow {
+        if let track = controller.currentTrack {
             Button {
                 controller.expand()
             } label: {
@@ -49,7 +49,7 @@ struct MiniNowPlayingBar: View {
                     }
                     .foregroundStyle(controller.replayConfirmNeeded ? .green : .secondary)
 
-                    Text(show.name)
+                    Text(track.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Text(progressText)
@@ -69,7 +69,7 @@ struct MiniNowPlayingBar: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                Text("No episode loaded")
+                Text("Nothing loaded")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Text(emptyStateHint)
@@ -86,7 +86,7 @@ struct MiniNowPlayingBar: View {
         case .inactive: return "Take over to start listening on this device"
         case .displaced: return "Another device is playing — take over to listen here"
         case .activating: return "Connecting…"
-        case .active: return "Pick an episode to start"
+        case .active: return "Pick something to play"
         }
     }
 
@@ -205,12 +205,12 @@ struct MiniNowPlayingBar: View {
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Episode completed — open player to replay")
+                    .accessibilityLabel("Completed — open player to replay")
                 } else {
                     Button {
                         if player.hasLoadedAudio {
                             controller.togglePlayback()
-                        } else if controller.currentEpisode != nil {
+                        } else if controller.currentTrack != nil {
                             controller.resumeFromSnapshot()
                         }
                     } label: {
@@ -219,7 +219,7 @@ struct MiniNowPlayingBar: View {
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
-                    .disabled(player.isLoading || (!player.hasLoadedAudio && controller.currentEpisode == nil))
+                    .disabled(player.isLoading || (!player.hasLoadedAudio && controller.currentTrack == nil))
                 }
             case .inactive, .displaced:
                 Button {

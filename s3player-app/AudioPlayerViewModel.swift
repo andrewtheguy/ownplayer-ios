@@ -91,11 +91,15 @@ final class AudioPlayerViewModel: ObservableObject {
         // AVURLAssetHTTPHeaderFieldsKey lets AVPlayer attach headers (e.g. a bearer
         // token) for remote URLs. Local file playback passes [:] — the parameter
         // is kept so callers don't churn if a future code path needs streaming.
-        var assetOptions: [String: Any] = [:]
+        //
+        // Precise timing: an MP3 need not say how long it is, and the estimate
+        // made without reading it through can be far off. Completion and the
+        // saved position depend on it.
+        var assetOptions: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
         if !httpHeaders.isEmpty {
             assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = httpHeaders
         }
-        let asset = AVURLAsset(url: url, options: assetOptions.isEmpty ? nil : assetOptions)
+        let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
         self.player = player
@@ -292,6 +296,12 @@ final class AudioPlayerViewModel: ObservableObject {
             isLoading = false
             isPlaying = false
             statusMessage = item.error?.localizedDescription ?? "Unable to play this audio."
+            // Not opened at all: damaged, or a format iOS does not play, which
+            // an upload can be. Started all the same, it would show as playing
+            // and stay silent.
+            if !didReachReadyToPlay {
+                playbackUnsupported = true
+            }
             updateNowPlayingInfo()
         case .unknown:
             break

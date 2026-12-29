@@ -20,6 +20,8 @@ struct StationsView: View {
     @State private var inProgressState: LoadState<[RecentEpisode]> = .idle
     @State private var recentState: LoadState<[RecentEpisode]> = .idle
     @State private var favoritesState: LoadState<[FavoriteShow]> = .idle
+    /// The server has a bucket for uploads.
+    @State private var hasUploads = false
     @State private var didInitialLoad = false
     @State private var pendingDismissEpisode: RecentEpisode?
     @State private var noSessionDismissShown = false
@@ -60,6 +62,12 @@ struct StationsView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
+            if hasUploads {
+                Section {
+                    uploadsRow
+                }
+            }
+
             Section("Stations") {
                 stationsSectionContent
             }
@@ -87,14 +95,14 @@ struct StationsView: View {
         // NavigationStack does not re-fire .onAppear on the root when the user
         // pops back to it, so an episode completed inside a pushed view would
         // otherwise wait up to railRefreshInterval to show up here. Refresh
-        // immediately whenever a completion lands or a new episode is started
-        // (the latter ticks once per episode, not on every 5s progress save).
+        // immediately whenever a completion lands or a new track is started
+        // (the latter ticks once per track, not on every 5s progress save).
         .onChange(of: playback.completionTick) { _, _ in
             if didInitialLoad {
                 Task { await loadRails() }
             }
         }
-        .onChange(of: playback.currentEpisodeTick) { _, _ in
+        .onChange(of: playback.currentTrackTick) { _, _ in
             if didInitialLoad {
                 Task { await loadRails() }
             }
@@ -185,6 +193,26 @@ struct StationsView: View {
         .navigationDestination(for: ShowRecentEpisodesRouteKey.self) { key in
             ShowRecentEpisodesView(showId: key.showId, fallbackName: key.fallbackName, auth: auth)
         }
+        .navigationDestination(for: UploadsRouteKey.self) { _ in
+            UploadsView(auth: auth)
+        }
+    }
+
+    private var uploadsRow: some View {
+        Button {
+            navigation.path.append(UploadsRouteKey())
+        } label: {
+            HStack {
+                Label("Uploads", systemImage: "tray.full")
+                    .font(.body)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -289,6 +317,7 @@ struct StationsView: View {
         async let inProgressResult = client.listInProgress()
         async let recentResult = client.listRecentCompleted()
         async let favoritesResult = client.listFavorites()
+        async let statusResult = client.status()
 
         do {
             let stations = try await stationsResult
@@ -325,6 +354,15 @@ struct StationsView: View {
             return
         } catch {
             favoritesState = .failed(errorMessage(error))
+        }
+
+        // Only for the way to the uploads: a failure is not worth a word, and
+        // what was known before stands.
+        do {
+            hasUploads = try await statusResult.uploads_enabled
+        } catch APIError.unauthorized {
+            auth.logout()
+        } catch {
         }
     }
 
@@ -637,7 +675,7 @@ private struct RecentCard: View {
     }
 
     private var isNowPlaying: Bool {
-        playback.currentEpisode?.id == entry.id && playback.sessionState == .active
+        playback.currentTrackID == .episode(entry.id) && playback.sessionState == .active
     }
 }
 
@@ -664,7 +702,7 @@ extension RecentEpisode {
 }
 
 private func lastPlayedDate(for entry: RecentEpisode) -> Date {
-    parseLastPlayed(entry.last_played_at) ?? .distantPast
+    parseTimestamp(entry.last_played_at) ?? .distantPast
 }
 
 private var railCardBackground: Color {

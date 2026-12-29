@@ -77,8 +77,10 @@ struct EpisodeTitleTests {
     @Test func theSnapshotKeepsTheTitle() throws {
         for title in ["Winter solstice", nil] {
             let snapshot = PlaybackSnapshot(
-                episode: try episode(slot: "0600_0700", title: title),
-                show: ShowDetail(id: 1, station: "radio1", name: "Morning", episode_count: 1),
+                track: .episode(
+                    try episode(slot: "0600_0700", title: title),
+                    show: ShowDetail(id: 1, station: "radio1", name: "Morning", episode_count: 1)
+                ),
                 chapters: [],
                 progress: ProgressResponse(
                     position_ms: 0, duration_ms: nil, completed: false, last_played_at: nil),
@@ -87,7 +89,11 @@ struct EpisodeTitleTests {
             )
             let data = try JSONEncoder().encode(snapshot)
             let restored = try JSONDecoder().decode(PlaybackSnapshot.self, from: data)
-            #expect(restored.episode.title == title)
+            guard case .episode(let episode, _) = restored.track else {
+                Issue.record("not an episode")
+                continue
+            }
+            #expect(episode.title == title)
         }
     }
 }

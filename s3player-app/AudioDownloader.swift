@@ -5,6 +5,7 @@
 //  Created by it3 on 5/2/26.
 //
 
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -42,41 +43,41 @@ final class AudioDownloader: NSObject {
 
     private var activeTask: URLSessionDownloadTask?
     private var activeContinuation: CheckedContinuation<URL, Error>?
-    private var activeEpisodeId: Int?
+    private var activeTrack: TrackID?
     private var activeProgress: ((Double) -> Void)?
     private var activeDestination: URL?
 
     /// Returns local file URL, downloading first if absent. If a download for a
-    /// different episode is in flight, that one is cancelled before the new one starts.
+    /// different track is in flight, that one is cancelled before the new one starts.
     func ensureDownloaded(
-        episodeId: Int,
+        track: TrackID,
         remoteURL: URL,
         bearerToken: String,
         progress: @escaping (Double) -> Void
     ) async throws -> URL {
-        // Single-episode cache policy: drop everything that isn't this episode.
-        try? purgeAllExcept(episodeId: episodeId)
+        // Single-track cache policy: drop everything that isn't this track.
+        try? purgeAllExcept(track: track)
 
-        if let cached = cachedFileURL(episodeId: episodeId) {
+        if let cached = cachedFileURL(track: track) {
             progress(1.0)
             return cached
         }
 
         // If any download is in flight, cancel it so its awaiter unblocks before
-        // we start the new one. This covers both episode-swap and same-episode
+        // we start the new one. This covers both a track swap and same-track
         // re-entry — callers shouldn't expect coalescing semantics in v1.
-        if activeEpisodeId != nil {
+        if activeTrack != nil {
             cancelActive()
         }
 
-        let destination = try Self.destinationURL(for: episodeId, suggestedExtension: "mp3")
+        let destination = try Self.destinationURL(for: track, suggestedExtension: "mp3")
         var request = URLRequest(url: remoteURL)
         request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         request.setValue("audio/*", forHTTPHeaderField: "Accept")
 
         let task = session.downloadTask(with: request)
         activeTask = task
-        activeEpisodeId = episodeId
+        activeTrack = track
         activeProgress = progress
         activeDestination = destination
 
@@ -89,7 +90,7 @@ final class AudioDownloader: NSObject {
             // Cooperative-cancellation hop: the Task that called ensureDownloaded
             // was cancelled (e.g. by inflightPlayTask?.cancel()). Tear the
             // download down on the main actor — but only if THIS task is still
-            // the active one. Otherwise the hop can race a fast episode-switch
+            // the active one. Otherwise the hop can race a fast track switch
             // and end up cancelling the newer download instead.
             Task { @MainActor [weak self] in
                 self?.cancelIfActive(task)
@@ -104,7 +105,7 @@ final class AudioDownloader: NSObject {
 
     /// Identity-scoped cancel: only act if `task` is still the active one.
     /// Used by the stale-cancellation-handler path so a deferred `onCancel`
-    /// can't cancel a download for a *different* episode that has since
+    /// can't cancel a download for a *different* track that has since
     /// taken its place.
     private func cancelIfActive(_ task: URLSessionDownloadTask) {
         guard activeTask === task else { return }
@@ -116,20 +117,20 @@ final class AudioDownloader: NSObject {
         activeTask = nil
         let continuation = activeContinuation
         activeContinuation = nil
-        activeEpisodeId = nil
+        activeTrack = nil
         activeProgress = nil
         activeDestination = nil
         continuation?.resume(throwing: DownloadError.cancelled)
     }
 
-    /// Returns the local file URL for an episode if present and non-empty, else nil.
-    func cachedFileURL(episodeId: Int) -> URL? {
+    /// Returns the local file URL for a track if present and non-empty, else nil.
+    func cachedFileURL(track: TrackID) -> URL? {
         guard let dir = try? Self.cacheDirectoryURL() else { return nil }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
             return nil
         }
-        let stem = "\(episodeId)."
+        let stem = "\(Self.fileStem(track))."
         for entry in entries where entry.lastPathComponent.hasPrefix(stem) {
             let size = (try? entry.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if size > 0 {
@@ -141,21 +142,21 @@ final class AudioDownloader: NSObject {
         return nil
     }
 
-    func purge(episodeId: Int) throws {
+    func purge(track: TrackID) throws {
         guard let dir = try? Self.cacheDirectoryURL() else { return }
         let fm = FileManager.default
         let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        let stem = "\(episodeId)."
+        let stem = "\(Self.fileStem(track))."
         for entry in entries where entry.lastPathComponent.hasPrefix(stem) {
             try fm.removeItem(at: entry)
         }
     }
 
-    func purgeAllExcept(episodeId: Int) throws {
+    func purgeAllExcept(track: TrackID) throws {
         guard let dir = try? Self.cacheDirectoryURL() else { return }
         let fm = FileManager.default
         let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        let keepStem = "\(episodeId)."
+        let keepStem = "\(Self.fileStem(track))."
         for entry in entries where !entry.lastPathComponent.hasPrefix(keepStem) {
             try? fm.removeItem(at: entry)
         }
@@ -172,9 +173,9 @@ final class AudioDownloader: NSObject {
 
     // MARK: - Filesystem layout
 
-    /// Application Support/AudioCache/episodes/. Survives restart so cached audio
-    /// is available offline; excluded from iCloud backup so multi-MB clips don't
-    /// inflate backups.
+    /// Application Support/AudioCache/episodes/, for uploads too. Survives
+    /// restart so cached audio is available offline; excluded from iCloud
+    /// backup so multi-MB clips don't inflate backups.
     static func cacheDirectoryURL() throws -> URL {
         let fm = FileManager.default
         let support = try fm.url(
@@ -195,9 +196,21 @@ final class AudioDownloader: NSObject {
         return dir
     }
 
-    private static func destinationURL(for episodeId: Int, suggestedExtension: String) throws -> URL {
+    /// The name of a track's file, without its extension. An upload's key does
+    /// not fit in one, so it is hashed.
+    static func fileStem(_ track: TrackID) -> String {
+        switch track {
+        case .episode(let id):
+            return String(id)
+        case .upload(let key):
+            let hash = SHA256.hash(data: Data(key.utf8))
+            return "upload-" + hash.prefix(16).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    private static func destinationURL(for track: TrackID, suggestedExtension: String) throws -> URL {
         let dir = try cacheDirectoryURL()
-        return dir.appendingPathComponent("\(episodeId).\(suggestedExtension)", isDirectory: false)
+        return dir.appendingPathComponent("\(fileStem(track)).\(suggestedExtension)", isDirectory: false)
     }
 
     /// Map a Content-Type / suggested filename to a file extension. Falls back to
@@ -266,14 +279,14 @@ extension AudioDownloader: URLSessionDownloadDelegate {
             // resume B's continuation with A's content. Bail out early — the
             // OS will delete the temp file when this delegate returns.
             guard self.activeTask === downloadTask,
-                  let episodeId = self.activeEpisodeId else { return }
+                  let track = self.activeTrack else { return }
 
             // Recompute destination with the actual extension so e.g. an m4a
             // doesn't sit on disk as `.mp3`.
             let finalURL: URL
             do {
                 let dir = try Self.cacheDirectoryURL()
-                finalURL = dir.appendingPathComponent("\(episodeId).\(ext)", isDirectory: false)
+                finalURL = dir.appendingPathComponent("\(Self.fileStem(track)).\(ext)", isDirectory: false)
             } catch {
                 self.completeWithError(.fileSystem(error))
                 return
@@ -338,7 +351,7 @@ extension AudioDownloader: URLSessionDownloadDelegate {
         let continuation = activeContinuation
         activeContinuation = nil
         activeTask = nil
-        activeEpisodeId = nil
+        activeTrack = nil
         activeProgress = nil
         activeDestination = nil
         continuation?.resume(returning: url)
@@ -349,7 +362,7 @@ extension AudioDownloader: URLSessionDownloadDelegate {
         let continuation = activeContinuation
         activeContinuation = nil
         activeTask = nil
-        activeEpisodeId = nil
+        activeTrack = nil
         activeProgress = nil
         activeDestination = nil
         continuation?.resume(throwing: error)
