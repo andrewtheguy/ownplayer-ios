@@ -107,10 +107,10 @@ final class PlaybackController: ObservableObject {
     /// Counts sign-outs. A session claim answered after one belongs to a
     /// sign-in that is over, and must leave nothing behind for the next.
     private var signOuts = 0
-    /// The start that is waiting for its session check, if one is. There is
-    /// one at a time: asked for again meanwhile, it is the same start. Set to
-    /// nil (`withdrawPendingStart`) by whatever makes it unwanted before the
-    /// answer is in, so the answer starts nothing.
+    /// The start that is waiting for its session check, or for its claim, if
+    /// one is. There is one at a time: asked for again meanwhile, it is the
+    /// same start. Set to nil (`withdrawPendingStart`) by whatever makes it
+    /// unwanted before the answer is in, so the answer starts nothing.
     private var pendingStart: UUID?
     private static let progressSaveInterval: UInt64 = 5_000_000_000
     private static let sessionCheckIndicatorDelay: UInt64 = 300_000_000
@@ -661,18 +661,19 @@ final class PlaybackController: ObservableObject {
 
     func requestActivate() {
         guard canClaimSession else { return }
-        Task { await self.activateAndPlay() }
+        claimSessionAndPlay(fallbackState: .inactive)
     }
 
     func requestTakeOver() {
         guard canClaimSession else { return }
-        Task { await self.takeOver() }
+        claimSessionAndPlay(fallbackState: .displaced)
     }
 
     /// Claim the player session without playing anything, for a change only
     /// its holder may make. Whether it is held now.
     func claimSession() async -> Bool {
-        if sessionState != .active {
+        // An offline start is active without a token (claimSessionAndPlay).
+        if sessionState != .active || auth.playerSessionToken == nil {
             await claimSessionOnly()
         }
         return auth.playerSessionToken != nil && sessionState == .active
@@ -894,19 +895,15 @@ final class PlaybackController: ObservableObject {
 
     // MARK: - Session transitions
 
-    private func activateAndPlay() async {
-        await claimSessionAndPlay(fallbackState: .inactive)
-    }
-
-    private func takeOver() async {
-        await claimSessionAndPlay(fallbackState: .displaced)
-    }
-
     private func claimSessionOnly() async {
         guard let client = APIClient(auth: auth) else { return }
+        // What was started offline goes on, whether the claim works or not.
+        let startedOffline = sessionState == .active
         let fallbackState: SessionState = sessionState == .displaced ? .displaced : .inactive
-        sessionState = .activating
-        loadError = nil
+        if !startedOffline {
+            sessionState = .activating
+            loadError = nil
+        }
         let signOuts = self.signOuts
         do {
             let claim = try await client.claimSession()
@@ -916,13 +913,18 @@ final class PlaybackController: ObservableObject {
             auth.setPlayerSessionToken(claim.session_token)
             sessionState = .active
             isOffline = false
-            if currentTrack != nil {
+            if startedOffline {
+                // Its position here is the latest: the server only gets it.
+                await sendQueuedProgress(client: client)
+            } else if currentTrack != nil {
                 await syncResumePositionFromServer(client: client)
             }
         } catch _ where signOuts != self.signOuts {
             // Signed out while the server was asked: nothing of it is left to settle.
         } catch APIError.unauthorized {
             auth.logout()
+        } catch _ where startedOffline {
+            // Whoever asked says that it failed.
         } catch APIError.transport(let urlError) {
             sessionState = fallbackState
             loadError = urlError.localizedDescription
@@ -932,7 +934,21 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func claimSessionAndPlay(fallbackState: SessionState) async {
+    /// Claim the player session and start audio, unless the start is
+    /// withdrawn (`pendingStart`) before the server has answered: the session
+    /// is held then, and nothing plays.
+    private func claimSessionAndPlay(fallbackState: SessionState) {
+        // In place of a start still waiting for its check, which was for the
+        // session this one replaces.
+        let start = UUID()
+        pendingStart = start
+        Task {
+            await claimSessionAndPlay(start, fallbackState: fallbackState)
+            if pendingStart == start { withdrawPendingStart() }
+        }
+    }
+
+    private func claimSessionAndPlay(_ start: UUID, fallbackState: SessionState) async {
         guard let client = APIClient(auth: auth) else { return }
         sessionState = .activating
         loadError = nil
@@ -950,7 +966,7 @@ final class PlaybackController: ObservableObject {
             // off the download/prepare flow instead. play() will re-fetch
             // progress and auto-toggle on completion.
             if !player.hasLoadedAudio, currentTrack != nil {
-                resumeFromSnapshot()
+                if pendingStart == start { resumeFromSnapshot() }
                 return
             }
             // Already-loaded path: sync to the latest server-side position so a
@@ -958,14 +974,12 @@ final class PlaybackController: ObservableObject {
             // prior holder left off, not the snapshot we fetched at beginPlay
             // time. Then start playback. Skip auto-play when a replay gate or
             // unplayable asset is in the way — either is "needs user action".
-            let claimedFor = currentTrackID
             await syncResumePositionFromServer(client: client)
             // The claim is what allows this start, so it is not checked again.
-            // It may be gone by now all the same, lost to another device or
-            // to sign-out while the position was fetched, and another track
-            // may have been opened.
-            if signOuts == self.signOuts,
-               currentTrackID == claimedFor,
+            // It may be gone by now all the same, lost to another device while
+            // the position was fetched. Withdrawn, by a Pause, another track
+            // or sign-out, it starts nothing.
+            if pendingStart == start,
                canControlPlayback,
                !player.isPlaying {
                 player.togglePlayback()
@@ -985,6 +999,7 @@ final class PlaybackController: ObservableObject {
                downloader.cachedFileURL(track: track.id) != nil {
                 sessionState = .active
                 isOffline = true
+                guard pendingStart == start else { return }
                 if !player.hasLoadedAudio {
                     // Same fresh-launch case as the online path: prepare the
                     // cached audio before trying to play.

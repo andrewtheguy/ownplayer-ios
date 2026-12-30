@@ -125,7 +125,9 @@ struct EpisodeDetailView: View {
 
     private var markCompletedButton: some View {
         Button {
-            if playback.sessionState == .active {
+            // Playing since an offline start, without a token, this device can
+            // complete only the episode it plays.
+            if playback.sessionState == .active, isCurrent || auth.playerSessionToken != nil {
                 Task { await markCompleted() }
             } else {
                 claimToMarkCompleted = true

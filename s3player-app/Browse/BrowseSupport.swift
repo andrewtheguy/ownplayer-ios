@@ -86,18 +86,22 @@ struct PlayStateView: View {
     var body: some View {
         if completed {
             CompletedLabel(lastPlayedAt: lastPlayedAt)
-        } else if positionMs > 0, let durationMs, durationMs > 0 {
+        } else if positionMs > 0 {
             VStack(alignment: .leading, spacing: 4) {
-                ProgressView(
-                    value: Double(min(positionMs, durationMs)),
-                    total: Double(durationMs)
-                )
-                .progressViewStyle(.linear)
-                .frame(maxWidth: 180)
-                Text("\(formatMs(positionMs)) / \(formatMs(durationMs))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if let durationMs, durationMs > 0 {
+                    ProgressView(
+                        value: Double(min(positionMs, durationMs)),
+                        total: Double(durationMs)
+                    )
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 180)
+                    Text("\(formatMs(positionMs)) / \(formatMs(durationMs))")
+                } else {
+                    Text("Saved position \(formatMs(positionMs))")
+                }
             }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
         }
     }
 }
