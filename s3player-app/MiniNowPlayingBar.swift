@@ -19,75 +19,44 @@ struct MiniNowPlayingBar: View {
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            if controller.currentTrack != nil {
-                progressBar
-            }
+            progressBar
             HStack(spacing: 12) {
                 metadataBlock
 
-                sessionStatusBadge
+                if controller.isOffline {
+                    offlineBadge
+                }
                 actionButton
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
         }
         .background(.background, ignoresSafeAreaEdges: .bottom)
     }
 
-    @ViewBuilder
     private var metadataBlock: some View {
-        if let track = controller.currentTrack {
-            Button {
-                controller.expand()
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(controller.replayConfirmNeeded ? "Completed" : "Now Playing")
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.up")
-                            .font(.caption2.weight(.bold))
-                    }
-                    .foregroundStyle(controller.replayConfirmNeeded ? .green : .secondary)
-
-                    Text(track.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(progressText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open now playing")
-            .accessibilityHint("Expands the full player")
-        } else {
+        Button {
+            controller.expand()
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Session")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Text("Nothing loaded")
+                Text(controller.currentTrack?.name ?? "")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(emptyStateHint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                Text(statusText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(statusColor)
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the full player")
     }
 
-    private var emptyStateHint: String {
-        switch controller.sessionState {
-        case .inactive: return "Take over to start listening on this device"
-        case .displaced: return "Another device is playing — take over to listen here"
-        case .activating: return "Connecting…"
-        case .active: return "Pick something to play"
-        }
+    private var statusColor: Color {
+        if controller.loadError != nil { return .red }
+        return controller.sessionState == .displaced ? .orange : .secondary
     }
 
     private var progressBar: some View {
@@ -118,9 +87,15 @@ struct MiniNowPlayingBar: View {
         return 0
     }
 
-    private var progressText: String {
+    private var statusText: String {
+        if let loadError = controller.loadError {
+            return loadError
+        }
+        if controller.sessionState == .displaced {
+            return "Playing on another device"
+        }
         if controller.replayConfirmNeeded {
-            return "Open player to replay"
+            return "Completed"
         }
         switch controller.phase {
         case .preparing:
@@ -141,106 +116,59 @@ struct MiniNowPlayingBar: View {
         return "--:-- / --:--"
     }
 
-    @ViewBuilder
-    private var sessionStatusBadge: some View {
-        if controller.isOffline {
-            HStack(spacing: 4) {
-                Image(systemName: "wifi.slash")
-                    .font(.caption2.weight(.semibold))
-                Text("Offline")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.orange.opacity(0.12), in: Capsule())
-        } else {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(sessionStatusColor)
-                    .frame(width: 6, height: 6)
-                Text(sessionStatusText)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(sessionStatusColor)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(sessionStatusColor.opacity(0.12), in: Capsule())
+    private var offlineBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "wifi.slash")
+            Text("Offline")
         }
-    }
-
-    private var sessionStatusText: String {
-        switch controller.sessionState {
-        case .active: return "Active"
-        case .activating: return "Activating"
-        case .inactive: return "Inactive"
-        case .displaced: return "Displaced"
-        }
-    }
-
-    private var sessionStatusColor: Color {
-        switch controller.sessionState {
-        case .active: return .green
-        case .activating: return .yellow
-        case .inactive: return .secondary
-        case .displaced: return .orange
-        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.orange.opacity(0.12), in: Capsule())
     }
 
     @ViewBuilder
     private var actionButton: some View {
-        if controller.phase.isBusy || controller.isConfirmingSession {
+        if controller.phase.isBusy
+            || controller.isOpeningToPlay
+            || controller.isConfirmingSession
+            || controller.sessionState == .activating {
             ProgressView()
                 .frame(width: 44, height: 44)
-        } else {
-            switch controller.sessionState {
-            case .active:
-                if controller.replayConfirmNeeded {
-                    Button {
-                        controller.expand()
-                    } label: {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.green)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Completed — open player to replay")
-                } else {
-                    Button {
-                        if player.hasLoadedAudio {
-                            controller.togglePlayback()
-                        } else if controller.currentTrack != nil {
-                            controller.resumeFromSnapshot()
-                        }
-                    } label: {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(player.isLoading || (!player.hasLoadedAudio && controller.currentTrack == nil))
-                }
-            case .inactive, .displaced:
-                Button {
-                    controller.requestClaimSession()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.uturn.right")
-                            .font(.caption.weight(.bold))
-                        Text("Take Over")
-                            .font(.caption.weight(.semibold))
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(controller.sessionState == .displaced ? .orange : .accentColor)
-                .controlSize(.small)
-                .disabled(!controller.canClaimSession)
-                .accessibilityLabel("Take over playback session")
-            case .activating:
-                ProgressView()
+        } else if controller.sessionState == .displaced {
+            Button("Play Here") {
+                controller.requestTakeOver()
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.small)
+            .disabled(!controller.canClaimSession)
+            .accessibilityHint("Stops the other device and plays on this one")
+        } else if controller.replayConfirmNeeded {
+            Button {
+                controller.expand()
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.green)
                     .frame(width: 44, height: 44)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Completed — open player to replay")
+        } else {
+            Button {
+                controller.playFromMiniBar()
+            } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(player.isLoading || player.playbackUnsupported)
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
         }
     }
 }

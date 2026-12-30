@@ -21,8 +21,10 @@ struct EpisodeTitleTests {
         let response = try decode(EpisodesResponse.self, """
         {"show":{"id":1,"station":"radio5","name":"戲曲天地","episode_count":2},
          "episodes":[
-          {"id":1,"aired_on":"2026-12-20","time_slot":"2000_2100","title":"帝女花選段賞析","s3_key":"a","chapters":null},
-          {"id":2,"aired_on":"2026-12-21","time_slot":"2000_2100","title":null,"s3_key":"b","chapters":null}]}
+          {"id":1,"aired_on":"2026-12-20","time_slot":"2000_2100","title":"帝女花選段賞析","s3_key":"a","chapters":null,
+           "position_ms":0,"duration_ms":null,"completed":false,"last_played_at":null},
+          {"id":2,"aired_on":"2026-12-21","time_slot":"2000_2100","title":null,"s3_key":"b","chapters":null,
+           "position_ms":0,"duration_ms":null,"completed":false,"last_played_at":null}]}
         """)
         #expect(response.episodes.map(\.title) == ["帝女花選段賞析", nil])
     }

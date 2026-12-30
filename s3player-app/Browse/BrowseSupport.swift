@@ -14,6 +14,33 @@ enum LoadState<T> {
     case failed(String)
 }
 
+/// Load a page's content into `state`. What is on screen stays there while it
+/// is asked for again, so that coming back to a list finds it as it was left.
+/// `quietly`, it also stays when the request fails.
+@MainActor
+func loadPage<T>(
+    into state: Binding<LoadState<T>>,
+    auth: AuthViewModel,
+    quietly: Bool = false,
+    _ request: (APIClient) async throws -> T
+) async {
+    guard let client = APIClient(auth: auth) else {
+        state.wrappedValue = .failed("Not signed in.")
+        return
+    }
+    if case .loaded = state.wrappedValue {} else { state.wrappedValue = .loading }
+    do {
+        state.wrappedValue = .loaded(try await request(client))
+    } catch APIError.unauthorized {
+        auth.logout()
+    } catch {
+        // Cancelled with the page, or by a pull that was let go.
+        if Task.isCancelled { return }
+        if quietly, case .loaded = state.wrappedValue { return }
+        state.wrappedValue = .failed(errorMessage(error))
+    }
+}
+
 struct MonthRouteKey: Hashable {
     let show: ShowDetail
     let year: Int
@@ -28,6 +55,8 @@ struct EpisodeRouteKey: Hashable {
 struct ShowRecentEpisodesRouteKey: Hashable {
     let showId: Int
     let fallbackName: String
+    /// It was opened from the show's months, which it then does not link to.
+    var isFromMonths = false
 }
 
 /// The uploads' page.
@@ -43,6 +72,72 @@ struct CountBadge: View {
             .padding(.vertical, 2)
             .background(Color.secondary.opacity(0.15), in: Capsule())
             .foregroundStyle(.secondary)
+    }
+}
+
+/// Where a track was left, in a list's row: how far, or that it is completed.
+/// Nothing for one never played.
+struct PlayStateView: View {
+    let positionMs: Int
+    let durationMs: Int?
+    let completed: Bool
+    let lastPlayedAt: String?
+
+    var body: some View {
+        if completed {
+            CompletedLabel(lastPlayedAt: lastPlayedAt)
+        } else if positionMs > 0, let durationMs, durationMs > 0 {
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(
+                    value: Double(min(positionMs, durationMs)),
+                    total: Double(durationMs)
+                )
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 180)
+                Text("\(formatMs(positionMs)) / \(formatMs(durationMs))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// "Completed", with how long ago when that is known.
+struct CompletedLabel: View {
+    let lastPlayedAt: String?
+
+    var body: some View {
+        let relative = lastPlayedAt.map(formatRelativeLastPlayed) ?? ""
+        HStack(spacing: 4) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text(relative.isEmpty ? "Completed" : "Completed · \(relative)")
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption.monospacedDigit())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+let claimFailedMessage = "Couldn't take over playback. Try again."
+
+extension View {
+    /// Asks before claiming the player session for a change only its holder
+    /// may make, such as marking an episode completed: it stops a device that
+    /// is playing. `onAnswer` is told whether it is held then.
+    func claimSessionAlert(
+        isPresented: Binding<Bool>,
+        playback: PlaybackController,
+        onAnswer: @escaping (_ isHeld: Bool) -> Void
+    ) -> some View {
+        alert("Take over playback?", isPresented: isPresented) {
+            Button("Take Over") {
+                Task { onAnswer(await playback.claimSession()) }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Only the active player can change what is saved for an episode. If another device is playing, it will stop.")
+        }
     }
 }
 
@@ -89,6 +184,12 @@ func formatMs(_ ms: Int) -> String {
     return String(format: "%d:%02d", minutes, seconds)
 }
 
+/// The month of that number, from 1: "December".
+func monthName(_ month: Int) -> String {
+    let names = DateFormatter.sharedISODate.standaloneMonthSymbols ?? []
+    return names.indices.contains(month - 1) ? names[month - 1] : String(month)
+}
+
 private let timestampFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -114,5 +215,7 @@ func parseTimestamp(_ iso: String) -> Date? {
 
 func formatRelativeLastPlayed(_ iso: String) -> String {
     guard let date = parseTimestamp(iso) else { return "" }
+    // Also when the server's clock is a little ahead of this device's.
+    if Date().timeIntervalSince(date) < 60 { return "just now" }
     return relativeDateFormatter.localizedString(for: date, relativeTo: Date())
 }

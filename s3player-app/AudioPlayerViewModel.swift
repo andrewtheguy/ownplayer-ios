@@ -19,6 +19,12 @@ final class AudioPlayerViewModel: ObservableObject {
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var hasFinishedPlayback = false
     @Published private(set) var playbackUnsupported = false
+    /// How fast audio plays, 1 being as recorded. This device's own setting,
+    /// for every track, and kept across launches and sign-ins.
+    @Published private(set) var speed: Float = AudioPlayerViewModel.storedSpeed()
+
+    static let speeds: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2]
+    private static let speedKey = "playback.speed"
 
     private var player: AVPlayer?
     private var timeObserverToken: Any?
@@ -102,6 +108,8 @@ final class AudioPlayerViewModel: ObservableObject {
         let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
+        // What `play()` starts at.
+        player.defaultRate = speed
         self.player = player
         pendingSeekSeconds = max(0, resumeAtSeconds)
         elapsedTime = pendingSeekSeconds
@@ -164,6 +172,22 @@ final class AudioPlayerViewModel: ObservableObject {
         clearNowPlayingInfo()
     }
 
+    func setSpeed(_ speed: Float) {
+        self.speed = speed
+        UserDefaults.standard.set(speed, forKey: Self.speedKey)
+        player?.defaultRate = speed
+        // Setting the rate of a paused player would start it.
+        if isPlaying {
+            player?.rate = speed
+        }
+        updateNowPlayingInfo()
+    }
+
+    private static func storedSpeed() -> Float {
+        let stored = UserDefaults.standard.float(forKey: speedKey)
+        return speeds.contains(stored) ? stored : 1
+    }
+
     func seek(to progress: Double) {
         guard hasDuration else { return }
         seek(toSeconds: duration * min(max(progress, 0), 1))
@@ -208,7 +232,7 @@ final class AudioPlayerViewModel: ObservableObject {
         let target = max(0, seconds)
         if let player, hasDuration {
             let clamped = min(target, max(0, duration - 0.5))
-            let time = CMTime(seconds: clamped, preferredTimescale: 600)
+            let time = CMTime(seconds: clamped, preferredTimescale: 1000)
             pendingSeekSeconds = 0
             hasFinishedPlayback = false
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -346,7 +370,7 @@ final class AudioPlayerViewModel: ObservableObject {
         guard pendingSeekSeconds > 0, let player else { return }
         let clamped = duration > 0 ? min(pendingSeekSeconds, max(0, duration - 0.5)) : pendingSeekSeconds
         pendingSeekSeconds = 0
-        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        let target = CMTime(seconds: clamped, preferredTimescale: 1000)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedTime = target.seconds
@@ -552,7 +576,8 @@ final class AudioPlayerViewModel: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsedTime
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(speed) : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(speed)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 

@@ -11,24 +11,14 @@ struct ShowsView: View {
     let station: String
     @ObservedObject var auth: AuthViewModel
     @State private var state: LoadState<[Show]> = .idle
+    @State private var searchText = ""
 
     var body: some View {
         contentView
             .navigationTitle(station)
-            .task { await load() }
+            .task { await load(quietly: true) }
             .refreshable { await load() }
             .appToolbar(auth: auth)
-            .navigationDestination(for: Show.self) { show in
-                MonthsView(
-                    show: ShowDetail(
-                        id: show.id,
-                        station: station,
-                        name: show.name,
-                        episode_count: show.episode_count
-                    ),
-                    auth: auth
-                )
-            }
     }
 
     @ViewBuilder
@@ -41,8 +31,9 @@ struct ShowsView: View {
         case .loaded(let shows) where shows.isEmpty:
             EmptyStateView(message: "No shows for this station.")
         case .loaded(let shows):
-            List(shows) { show in
-                NavigationLink(value: show) {
+            let matches = matching(shows)
+            List(matches) { show in
+                NavigationLink(value: detail(of: show)) {
                     HStack {
                         Text(show.name)
                             .font(.body)
@@ -54,22 +45,40 @@ struct ShowsView: View {
                     }
                 }
             }
+            .overlay {
+                if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Find a show"
+            )
         }
     }
 
-    private func load() async {
-        guard let client = APIClient(auth: auth) else {
-            state = .failed("Not signed in.")
-            return
-        }
-        state = .loading
-        do {
-            let response = try await client.listShows(station: station)
-            state = .loaded(response.shows)
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-            state = .failed(errorMessage(error))
+    private var query: String {
+        searchText.trimmingCharacters(in: .whitespaces)
+    }
+
+    private func matching(_ shows: [Show]) -> [Show] {
+        guard !query.isEmpty else { return shows }
+        return shows.filter { $0.name.localizedStandardContains(query) }
+    }
+
+    private func detail(of show: Show) -> ShowDetail {
+        ShowDetail(
+            id: show.id,
+            station: station,
+            name: show.name,
+            episode_count: show.episode_count
+        )
+    }
+
+    private func load(quietly: Bool = false) async {
+        await loadPage(into: $state, auth: auth, quietly: quietly) { client in
+            try await client.listShows(station: station).shows
         }
     }
 

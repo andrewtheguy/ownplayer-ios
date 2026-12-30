@@ -136,9 +136,34 @@ struct EpisodeDetail: Codable, Hashable, Identifiable {
     }
 }
 
+/// An episode as a month's list has it: with where it was left.
+struct ListedEpisode: Decodable, Hashable, Identifiable {
+    let id: Int
+    let aired_on: Date
+    let time_slot: String?
+    let title: String?
+    let s3_key: String
+    let chapters: [Chapter]?
+    let position_ms: Int
+    let duration_ms: Int?
+    let completed: Bool
+    let last_played_at: String?
+
+    var episode: Episode {
+        Episode(
+            id: id,
+            aired_on: aired_on,
+            time_slot: time_slot,
+            title: title,
+            s3_key: s3_key,
+            chapters: chapters
+        )
+    }
+}
+
 struct EpisodesResponse: Decodable {
     let show: ShowDetail
-    let episodes: [Episode]
+    let episodes: [ListedEpisode]
 }
 
 /// An audio file of the user's own, kept on the server. Its key is its only

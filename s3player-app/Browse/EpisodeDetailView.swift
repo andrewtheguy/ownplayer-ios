@@ -17,6 +17,7 @@ struct EpisodeDetailView: View {
     @State private var expandedSummaries: Set<Int> = []
     @State private var markCompletedInFlight = false
     @State private var markCompletedError: String?
+    @State private var claimToMarkCompleted = false
     private static let progressRefreshInterval: UInt64 = 15_000_000_000
 
     var body: some View {
@@ -33,6 +34,12 @@ struct EpisodeDetailView: View {
             await refreshProgressPeriodically()
         }
         .refreshable { await load() }
+        .onChange(of: playback.completionTick) { _, _ in
+            Task { await refreshProgress() }
+        }
+        .onChange(of: playback.currentTrackTick) { _, _ in
+            Task { await refreshProgress() }
+        }
     }
 
     private var displayedEpisode: Episode {
@@ -80,41 +87,29 @@ struct EpisodeDetailView: View {
                         Text("·")
                         Text(slot)
                     }
+                    if isCurrent, let format = playback.currentAudioFormat, !format.isEmpty {
+                        Text("·")
+                        Text(format.uppercased())
+                            .accessibilityLabel("Audio format \(format.uppercased())")
+                    }
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
-                if isCurrentlyPlaying {
-                    HStack(spacing: 8) {
-                        Label("Now Playing", systemImage: "waveform")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.tint)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.accentColor.opacity(0.15), in: Capsule())
-                        if let format = playback.currentAudioFormat, !format.isEmpty {
-                            Text(format.uppercased())
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background {
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(.secondary.opacity(0.15))
-                                }
-                                .accessibilityLabel("Audio format \(format.uppercased())")
-                        }
-                    }
-                } else {
-                    playButton
+                EpisodePlayButton(
+                    controller: playback,
+                    track: .episode(displayedEpisode, show: displayedShow),
+                    savedProgress: savedProgress
+                )
 
-                    if let savedPositionText {
+                if let savedProgress, savedProgress.completed {
+                    CompletedLabel(lastPlayedAt: savedProgress.last_played_at)
+                } else {
+                    if !isCurrent, let savedPositionText {
                         Label(savedPositionText, systemImage: "clock.arrow.circlepath")
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                }
-
-                if savedProgress?.completed != true {
                     markCompletedButton
                 }
 
@@ -130,7 +125,11 @@ struct EpisodeDetailView: View {
 
     private var markCompletedButton: some View {
         Button {
-            Task { await markCompleted() }
+            if playback.sessionState == .active {
+                Task { await markCompleted() }
+            } else {
+                claimToMarkCompleted = true
+            }
         } label: {
             HStack(spacing: 8) {
                 if markCompletedInFlight {
@@ -147,8 +146,15 @@ struct EpisodeDetailView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
-        .disabled(markCompletedInFlight || playback.sessionState != .active)
+        .disabled(markCompletedInFlight || playback.sessionState == .activating)
         .accessibilityLabel("Mark this episode as completed")
+        .claimSessionAlert(isPresented: $claimToMarkCompleted, playback: playback) { isHeld in
+            if isHeld {
+                Task { await markCompleted() }
+            } else {
+                markCompletedError = claimFailedMessage
+            }
+        }
     }
 
     private func markCompleted() async {
@@ -171,31 +177,8 @@ struct EpisodeDetailView: View {
         }
     }
 
-    private var isCurrentlyPlaying: Bool {
-        playback.currentTrackID == .episode(displayedEpisode.id) && playback.sessionState == .active
-    }
-
-    private var playButton: some View {
-        Button {
-            playback.play(.episode(displayedEpisode, show: displayedShow))
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "play.fill")
-                Text(playButtonTitle)
-            }
-            .font(.headline)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, 4)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-    }
-
-    private var playButtonTitle: String {
-        if let savedProgress, !savedProgress.completed, savedProgress.position_ms > 0 {
-            return "Resume"
-        }
-        return "Play Episode"
+    private var isCurrent: Bool {
+        playback.currentTrackID == .episode(displayedEpisode.id)
     }
 
     private var savedPositionText: String? {
@@ -235,14 +218,7 @@ struct EpisodeDetailView: View {
             Section("Chapters") {
                 if let chapters = detail.chapters, !chapters.isEmpty {
                     ForEach(chapters, id: \.self) { chapter in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(chapter.title)
-                                .font(.body)
-                            Text("\(formatMs(chapter.start)) - \(formatMs(chapter.end))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 2)
+                        chapterRow(chapter)
                     }
                 } else {
                     Text("No chapter info available for this episode.")
@@ -250,6 +226,33 @@ struct EpisodeDetailView: View {
                 }
             }
         }
+    }
+
+    private func chapterRow(_ chapter: Chapter) -> some View {
+        Button {
+            playback.playChapter(chapter, of: .episode(displayedEpisode, show: displayedShow))
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !chapter.title.isEmpty {
+                        Text(chapter.title)
+                            .font(.body)
+                    }
+                    Text("\(formatMs(chapter.start)) - \(formatMs(chapter.end))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "play.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Plays from this chapter")
     }
 
     @ViewBuilder
@@ -330,8 +333,8 @@ struct EpisodeDetailView: View {
             return
         }
 
-        state = .loading
-        savedProgress = nil
+        // What is on screen stays while it is asked for again.
+        if case .loaded = state {} else { state = .loading }
         do {
             async let detailRequest = client.getEpisodeDetail(episodeId: route.episode.id)
             async let progressRequest = client.getProgress(track: .episode(route.episode.id))
@@ -343,12 +346,15 @@ struct EpisodeDetailView: View {
             } catch APIError.unauthorized {
                 auth.logout()
             } catch {
-                savedProgress = nil
+                // Transient: keep existing savedProgress.
             }
         } catch APIError.unauthorized {
             auth.logout()
         } catch {
-            state = .failed(errorMessage(error))
+            // Cancelled with the page, or by a pull that was let go.
+            if Task.isCancelled { return }
+            // Offline, what was loaded is still what there is to show.
+            if case .loaded = state {} else { state = .failed(errorMessage(error)) }
         }
 
         await loadSummaries()
@@ -359,7 +365,7 @@ struct EpisodeDetailView: View {
             summariesState = .failed("Not signed in.")
             return
         }
-        summariesState = .loading
+        if case .loaded = summariesState {} else { summariesState = .loading }
         do {
             let response = try await client.getChapterSummaries(episodeId: route.episode.id)
             summariesState = .loaded(response.summaries)
@@ -368,6 +374,7 @@ struct EpisodeDetailView: View {
         } catch APIError.notFound {
             summariesState = .loaded([])
         } catch {
+            if Task.isCancelled { return }
             summariesState = .failed(errorMessage(error))
         }
     }
@@ -390,6 +397,87 @@ struct EpisodeDetailView: View {
             auth.logout()
         } catch {
             // Transient: keep existing savedProgress.
+        }
+    }
+}
+
+/// The episode's main button: it plays the episode, or pauses and resumes it
+/// once it is the one in the player. A view of its own because it follows the
+/// player, which changes twice a second.
+private struct EpisodePlayButton: View {
+    @ObservedObject var controller: PlaybackController
+    @ObservedObject var player: AudioPlayerViewModel
+    let track: Track
+    let savedProgress: ProgressResponse?
+
+    init(controller: PlaybackController, track: Track, savedProgress: ProgressResponse?) {
+        self.controller = controller
+        self.player = controller.player
+        self.track = track
+        self.savedProgress = savedProgress
+    }
+
+    var body: some View {
+        Button(action: act) {
+            HStack(spacing: 8) {
+                if isStarting {
+                    ProgressView()
+                } else {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                }
+                Text(title)
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(isStarting || (isLoadedHere && player.playbackUnsupported))
+    }
+
+    private var isCurrent: Bool { controller.currentTrackID == track.id }
+
+    /// It is in the player, which this device may use.
+    private var isLoadedHere: Bool {
+        isCurrent && controller.sessionState == .active && player.hasLoadedAudio
+    }
+
+    private var isPlaying: Bool { isLoadedHere && player.isPlaying }
+
+    private var isStarting: Bool {
+        isCurrent && (
+            controller.phase.isBusy
+                || controller.isOpeningToPlay
+                || controller.isConfirmingSession
+                || controller.sessionState == .activating
+        )
+    }
+
+    private var isCompleted: Bool {
+        isLoadedHere ? controller.replayConfirmNeeded : savedProgress?.completed == true
+    }
+
+    private var title: String {
+        if isStarting { return "Loading…" }
+        if isPlaying { return "Pause" }
+        if isCompleted { return "Play Again" }
+        if isLoadedHere || (savedProgress?.position_ms ?? 0) > 0 { return "Resume" }
+        return "Play Episode"
+    }
+
+    private func act() {
+        if isCompleted {
+            // The button says so: it is not asked again.
+            if isLoadedHere {
+                controller.confirmReplay()
+            } else {
+                controller.play(track, from: 0)
+            }
+        } else if isLoadedHere {
+            controller.togglePlayback()
+        } else {
+            controller.play(track)
         }
     }
 }

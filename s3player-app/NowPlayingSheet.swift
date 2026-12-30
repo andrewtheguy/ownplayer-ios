@@ -69,7 +69,7 @@ struct NowPlayingSheet: View {
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(24)
             }
-            .navigationTitle(controller.currentTrack?.name ?? "Now Playing")
+            .navigationTitle("Now Playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -174,6 +174,8 @@ struct NowPlayingSheet: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(.background.secondary)
         }
+        // The played part of a row reaches into the corners.
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
@@ -245,8 +247,8 @@ struct NowPlayingSheet: View {
     }
 
     private func chapterRow(_ chapter: Chapter, index: Int) -> some View {
-        let elapsedMs = Int((player.elapsedTime * 1000).rounded())
-        let isCurrent = elapsedMs >= chapter.start && elapsedMs < chapter.end
+        let elapsedMs = self.elapsedMs
+        let isCurrent = playheadIsIn(chapter)
         let chapterDurationMs = max(1, chapter.end - chapter.start)
         let chapterProgress = isCurrent
             ? min(1, max(0, Double(elapsedMs - chapter.start) / Double(chapterDurationMs)))
@@ -256,6 +258,11 @@ struct NowPlayingSheet: View {
             : formatMs(chapter.end - chapter.start)
 
         return Button {
+            if !player.hasLoadedAudio, let track = controller.currentTrack {
+                // Right after launch: there is nothing to seek in yet.
+                controller.playChapter(chapter, of: track)
+                return
+            }
             guard !isCurrent else { return }
             controller.seek(toMilliseconds: chapter.start)
             if player.hasDuration {
@@ -384,6 +391,14 @@ struct NowPlayingSheet: View {
             downloadProgressControls
         } else {
             switch controller.sessionState {
+            case .inactive where controller.replayConfirmNeeded:
+                // The banner's button starts it.
+                EmptyView()
+            case .inactive where controller.isOpeningToPlay:
+                connectingButton
+            case .inactive where controller.needsResumeFromSnapshot:
+                // The player is claimed once the audio has opened.
+                resumeButton
             case .displaced:
                 Button { controller.requestTakeOver() } label: {
                     Label("Take Over Playback", systemImage: "arrow.uturn.right.circle.fill")
@@ -402,21 +417,10 @@ struct NowPlayingSheet: View {
                 .controlSize(.large)
                 .disabled(!controller.canClaimSession)
             case .activating:
-                Button {} label: {
-                    Label("Connecting…", systemImage: "hourglass")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(true)
+                connectingButton
             case .active:
                 if controller.needsResumeFromSnapshot {
-                    Button { controller.resumeFromSnapshot() } label: {
-                        Label("Resume", systemImage: "play.circle.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    resumeButton
                 } else {
                     HStack(spacing: 16) {
                         Button { controller.skip(by: -15) } label: {
@@ -456,6 +460,25 @@ struct NowPlayingSheet: View {
                 }
             }
         }
+    }
+
+    private var resumeButton: some View {
+        Button { controller.resumeFromSnapshot() } label: {
+            Label("Resume", systemImage: "play.circle.fill")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+    }
+
+    private var connectingButton: some View {
+        Button {} label: {
+            Label("Connecting…", systemImage: "hourglass")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(true)
     }
 
     /// The hourglass is the one "Connecting…" shows: Play was tapped and
@@ -561,9 +584,7 @@ struct NowPlayingSheet: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
 
-            if !chapters.isEmpty {
-                seekModeToggle
-            }
+            scrubberOptions
         }
     }
 
@@ -638,7 +659,7 @@ struct NowPlayingSheet: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
 
-            seekModeToggle
+            scrubberOptions
         }
     }
 
@@ -658,6 +679,41 @@ struct NowPlayingSheet: View {
         .accessibilityLabel(label)
     }
 
+    private var scrubberOptions: some View {
+        HStack {
+            speedMenu
+            Spacer()
+            if !chapters.isEmpty {
+                seekModeToggle
+            }
+        }
+    }
+
+    private var speedMenu: some View {
+        Menu {
+            Picker("Speed", selection: Binding(
+                get: { player.speed },
+                set: { player.setSpeed($0) }
+            )) {
+                ForEach(AudioPlayerViewModel.speeds, id: \.self) { speed in
+                    Text(speedText(speed)).tag(speed)
+                }
+            }
+        } label: {
+            Label(speedText(player.speed), systemImage: "gauge.with.dots.needle.50percent")
+                .font(.footnote.weight(.medium).monospacedDigit())
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(speedText(player.speed))
+    }
+
+    /// "1×", "1.25×".
+    private func speedText(_ speed: Float) -> String {
+        "\(speed.formatted())×"
+    }
+
     private var seekModeToggle: some View {
         Button(seekMode == .chapter ? "Show full timeline" : "Show chapter view") {
             if seekMode == .chapter {
@@ -672,7 +728,6 @@ struct NowPlayingSheet: View {
         .buttonStyle(.plain)
         .font(.footnote)
         .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var elapsedMs: Int {
@@ -803,7 +858,7 @@ struct NowPlayingSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-            .disabled(controller.sessionState != .active)
+            .disabled(controller.sessionState != .active && controller.sessionState != .inactive)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -827,15 +882,13 @@ struct NowPlayingSheet: View {
                 Label("Another device is playing. Take over to continue.", systemImage: "arrow.uturn.right")
                     .foregroundStyle(.orange)
                     .font(.subheadline)
-            } else if controller.sessionState == .inactive {
-                Label("Tap Start Playback to claim playback on this device.", systemImage: "play.circle")
-                    .foregroundStyle(.secondary)
-                    .font(.subheadline)
-            } else {
+            } else if controller.sessionState == .active {
                 HStack(spacing: 12) {
-                    Label(player.statusMessage, systemImage: player.isLoading ? "hourglass" : "waveform")
-                        .foregroundStyle(.secondary)
-                        .font(.subheadline)
+                    if player.hasLoadedAudio {
+                        Label(player.statusMessage, systemImage: player.isLoading ? "hourglass" : "waveform")
+                            .foregroundStyle(.secondary)
+                            .font(.subheadline)
+                    }
                     Spacer(minLength: 12)
                     if !controller.replayConfirmNeeded, !player.playbackUnsupported {
                         markCompletedButton

@@ -81,22 +81,9 @@ struct UploadsView: View {
         }
     }
 
-    /// `quietly` keeps what is on screen when the request fails.
     private func load(quietly: Bool = false) async {
-        guard let client = APIClient(auth: auth) else {
-            state = .failed("Not signed in.")
-            return
-        }
-        if case .loaded = state {} else { state = .loading }
-        do {
-            state = .loaded(try await client.listUploads())
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-            // Cancelled with the page, or by a pull that was let go.
-            if Task.isCancelled { return }
-            if quietly, case .loaded = state { return }
-            state = .failed(errorMessage(error))
+        await loadPage(into: $state, auth: auth, quietly: quietly) { client in
+            try await client.listUploads()
         }
     }
 
@@ -146,23 +133,13 @@ private struct UploadRow: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Color.accentColor.opacity(0.15), in: Capsule())
-        } else if entry.completed {
-            let relative = entry.last_played_at.map(formatRelativeLastPlayed) ?? ""
-            Text(relative.isEmpty ? "Completed" : "Completed · \(relative)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-        } else if entry.position_ms > 0, let durationMs = entry.duration_ms, durationMs > 0 {
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(
-                    value: Double(min(entry.position_ms, durationMs)),
-                    total: Double(durationMs)
-                )
-                .progressViewStyle(.linear)
-                .frame(maxWidth: 180)
-                Text("\(formatMs(entry.position_ms)) / \(formatMs(durationMs))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+        } else {
+            PlayStateView(
+                positionMs: entry.position_ms,
+                durationMs: entry.duration_ms,
+                completed: entry.completed,
+                lastPlayedAt: entry.last_played_at
+            )
         }
     }
 }
