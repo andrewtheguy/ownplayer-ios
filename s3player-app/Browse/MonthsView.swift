@@ -15,7 +15,7 @@ struct MonthsView: View {
     var body: some View {
         contentView
             .navigationTitle(show.name)
-            .task { await load() }
+            .task { await load(quietly: true) }
             .refreshable { await load() }
             .appToolbar(auth: auth)
     }
@@ -31,6 +31,15 @@ struct MonthsView: View {
             EmptyStateView(message: "No episodes for this show yet.")
         case .loaded(let grouped):
             List {
+                Section {
+                    NavigationLink(value: ShowRecentEpisodesRouteKey(
+                        showId: show.id,
+                        fallbackName: show.name,
+                        isFromMonths: true
+                    )) {
+                        Label("Latest episodes", systemImage: "clock")
+                    }
+                }
                 ForEach(grouped.keys.sorted(by: <), id: \.self) { year in
                     Section(String(year)) {
                         let months = (grouped[year] ?? []).sorted { $0.month < $1.month }
@@ -51,24 +60,9 @@ struct MonthsView: View {
         }
     }
 
-    private func monthName(_ month: Int) -> String {
-        String(format: "%02d", month)
-    }
-
-    private func load() async {
-        guard let client = APIClient(auth: auth) else {
-            state = .failed("Not signed in.")
-            return
-        }
-        state = .loading
-        do {
-            let response = try await client.listMonths(showId: show.id)
-            let grouped = Dictionary(grouping: response.months, by: \.year)
-            state = .loaded(grouped)
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-            state = .failed(errorMessage(error))
+    private func load(quietly: Bool = false) async {
+        await loadPage(into: $state, auth: auth, quietly: quietly) { client in
+            Dictionary(grouping: try await client.listMonths(showId: show.id).months, by: \.year)
         }
     }
 }

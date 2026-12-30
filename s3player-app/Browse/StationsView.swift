@@ -24,43 +24,25 @@ struct StationsView: View {
     @State private var hasUploads = false
     @State private var didInitialLoad = false
     @State private var pendingDismissEpisode: RecentEpisode?
-    @State private var noSessionDismissShown = false
+    /// The episode to take off Continue listening once the player session,
+    /// which that needs, is claimed.
+    @State private var claimForEpisode: RecentEpisode?
     @State private var dismissErrorMessage: String?
     @State private var isRefreshing = false
     private static let railRefreshInterval: UInt64 = 15_000_000_000
 
     var body: some View {
         List {
+            railSection("Continue listening", state: inProgressState, kind: .inProgress)
+
             if case .loaded(let favorites) = favoritesState, !favorites.isEmpty {
                 Section("Favorites") {
-                    FavoritesRail(entries: favorites)
+                    Rail(entries: favorites) { FavoriteCard(entry: $0) }
                 }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                .railRow()
             }
 
-            Section("Continue listening") {
-                railSectionContent(
-                    state: inProgressState,
-                    kind: .inProgress,
-                    emptyMessage: "Nothing in progress yet."
-                )
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            Section("Recently Completed") {
-                railSectionContent(
-                    state: recentState,
-                    kind: .completed,
-                    emptyMessage: "No recently completed episodes yet."
-                )
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            railSection("Recently completed", state: recentState, kind: .completed)
 
             if hasUploads {
                 Section {
@@ -78,7 +60,7 @@ struct StationsView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         }
-        .navigationTitle("Stations")
+        .navigationTitle("Home")
         .task {
             guard !didInitialLoad else { return }
             didInitialLoad = true
@@ -156,14 +138,20 @@ struct StationsView: View {
         // dismissal, so re-pressing X would set the flag but never re-present
         // until the list refreshed and rebuilt the subtree.
         .background {
+            let episode = claimForEpisode
             Color.clear
-                .alert(
-                    "No active player session",
-                    isPresented: $noSessionDismissShown
-                ) {
-                    Button("OK", role: .cancel) { }
-                } message: {
-                    Text("Only the currently-active player can change playback state. Open this episode and take over playback to claim the session, then try again.")
+                .claimSessionAlert(
+                    isPresented: Binding(
+                        get: { claimForEpisode != nil },
+                        set: { if !$0 { claimForEpisode = nil } }
+                    ),
+                    playback: playback
+                ) { isHeld in
+                    if isHeld {
+                        pendingDismissEpisode = episode
+                    } else {
+                        dismissErrorMessage = claimFailedMessage
+                    }
                 }
         }
         .background {
@@ -184,6 +172,9 @@ struct StationsView: View {
         .navigationDestination(for: Station.self) { station in
             ShowsView(station: station.id, auth: auth)
         }
+        .navigationDestination(for: ShowDetail.self) { show in
+            MonthsView(show: show, auth: auth)
+        }
         .navigationDestination(for: MonthRouteKey.self) { key in
             EpisodesView(show: key.show, year: key.year, month: key.month, auth: auth)
         }
@@ -191,7 +182,12 @@ struct StationsView: View {
             EpisodeDetailView(route: key, auth: auth)
         }
         .navigationDestination(for: ShowRecentEpisodesRouteKey.self) { key in
-            ShowRecentEpisodesView(showId: key.showId, fallbackName: key.fallbackName, auth: auth)
+            ShowRecentEpisodesView(
+                showId: key.showId,
+                fallbackName: key.fallbackName,
+                isFromMonths: key.isFromMonths,
+                auth: auth
+            )
         }
         .navigationDestination(for: UploadsRouteKey.self) { _ in
             UploadsView(auth: auth)
@@ -256,11 +252,27 @@ struct StationsView: View {
         }
     }
 
+    /// Left out while there is nothing to show in it.
+    @ViewBuilder
+    private func railSection(
+        _ title: String,
+        state: LoadState<[RecentEpisode]>,
+        kind: RailKind
+    ) -> some View {
+        if case .loaded(let entries) = state, entries.isEmpty {
+            EmptyView()
+        } else {
+            Section(title) {
+                railSectionContent(state: state, kind: kind)
+            }
+            .railRow()
+        }
+    }
+
     @ViewBuilder
     private func railSectionContent(
         state: LoadState<[RecentEpisode]>,
-        kind: RailKind,
-        emptyMessage: String
+        kind: RailKind
     ) -> some View {
         switch state {
         case .idle, .loading:
@@ -278,26 +290,17 @@ struct StationsView: View {
                 Button("Retry") { Task { await loadRails(showLoading: true) } }
                     .buttonStyle(.bordered)
             }
-            .padding(.horizontal, 16)
             .padding(.vertical, 8)
-        case .loaded(let entries) where entries.isEmpty:
-            Text(emptyMessage)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
         case .loaded(let entries):
-            RecentRail(
-                entries: entries,
-                kind: kind,
-                onRemove: kind == .inProgress ? { episode in
+            Rail(entries: entries) { entry in
+                RecentCard(entry: entry, kind: kind) {
                     if auth.playerSessionToken != nil {
-                        pendingDismissEpisode = episode
+                        pendingDismissEpisode = entry
                     } else {
-                        noSessionDismissShown = true
+                        claimForEpisode = entry
                     }
-                } : nil
-            )
+                }
+            }
         }
     }
 
@@ -445,7 +448,7 @@ struct StationsView: View {
         guard case .loaded(let episodes) = inProgressState else { return }
         guard episodes.contains(where: { $0.id == episode.id }) else { return }
         guard let playerToken = auth.playerSessionToken else {
-            noSessionDismissShown = true
+            claimForEpisode = episode
             return
         }
 
@@ -469,23 +472,40 @@ struct StationsView: View {
     }
 }
 
-private struct FavoritesRail: View {
-    let entries: [FavoriteShow]
+/// A row of cards that scrolls sideways. The cards are all as tall as the
+/// tallest, whatever the text size.
+private struct Rail<Entry: Identifiable, Card: View>: View {
+    let entries: [Entry]
+    @ViewBuilder let card: (Entry) -> Card
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView(.horizontal, showsIndicators: true) {
-                LazyHStack(spacing: 12) {
-                    ForEach(entries) { entry in
-                        FavoriteCard(entry: entry)
-                    }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(entries) { entry in
+                    card(entry)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(height: 146)
+    }
+}
+
+private extension View {
+    /// The look of a rail's row in the list: the cards alone, on its background.
+    func railRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    func railCard() -> some View {
+        padding(14)
+            .frame(width: 240, alignment: .topLeading)
+            .frame(minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 16)
+            )
     }
 }
 
@@ -525,49 +545,15 @@ private struct FavoriteCard: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .frame(width: 240, height: 130, alignment: .topLeading)
-        .background(railCardBackground, in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-private struct RecentRail: View {
-    let entries: [RecentEpisode]
-    let kind: RailKind
-    let onRemove: ((RecentEpisode) -> Void)?
-
-    // Cards in a rail are one height: taller when any of them has a title.
-    private var cardHeight: CGFloat {
-        entries.contains { $0.title != nil } ? 156 : 130
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView(.horizontal, showsIndicators: true) {
-                LazyHStack(spacing: 12) {
-                    ForEach(entries) { entry in
-                        RecentCard(
-                            entry: entry,
-                            kind: kind,
-                            height: cardHeight,
-                            onRemove: onRemove.map { handler in { handler(entry) } }
-                        )
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
-        }
-        .frame(height: cardHeight + 16)
+        .railCard()
     }
 }
 
 private struct RecentCard: View {
     let entry: RecentEpisode
     let kind: RailKind
-    let height: CGFloat
-    let onRemove: (() -> Void)?
+    /// Asked for from an episode in progress alone.
+    let onRemove: () -> Void
     @EnvironmentObject var playback: PlaybackController
     @EnvironmentObject var navigation: NavigationCoordinator
 
@@ -592,10 +578,33 @@ private struct RecentCard: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            if let onRemove {
-                removeButton(action: onRemove)
+            if kind == .inProgress {
+                removeButton
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if kind == .inProgress, !isNowPlaying {
+                playButton
+            }
+        }
+    }
+
+    /// Plays on from where the episode was left, without its page first.
+    private var playButton: some View {
+        Button {
+            let synthesized = entry.synthesizedEpisodeAndShow()
+            playback.play(.episode(synthesized.episode, show: synthesized.show))
+        } label: {
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 34))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.tint)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(6)
+        .accessibilityLabel("Resume \(entry.show_name)")
     }
 
     private var content: some View {
@@ -605,6 +614,8 @@ private struct RecentCard: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+                // Clear of the button in the corner.
+                .padding(.trailing, kind == .inProgress ? 24 : 0)
             if let title = entry.title {
                 Text(title)
                     .font(.subheadline)
@@ -619,14 +630,14 @@ private struct RecentCard: View {
                     Text(slot)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             Spacer(minLength: 0)
             footer
         }
-        .padding(14)
-        .frame(width: 240, height: height, alignment: .topLeading)
-        .background(railCardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .railCard()
     }
 
     @ViewBuilder
@@ -650,32 +661,33 @@ private struct RecentCard: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                // Clear of the play button.
+                .padding(.trailing, 44)
             }
         } else {
-            let relative = formatRelativeLastPlayed(entry.last_played_at)
-            Text(relative.isEmpty ? "Completed" : "Completed · \(relative)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+            CompletedLabel(lastPlayedAt: entry.last_played_at)
         }
     }
 
-    private func removeButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private var removeButton: some View {
+        Button(action: onRemove) {
             Image(systemName: "xmark")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
                 .background(Color.secondary.opacity(0.15), in: Circle())
-                .contentShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(6)
         .accessibilityLabel("Dismiss \(entry.show_name) from Continue listening")
         .accessibilityHint("Shows options to mark as completed or delete progress")
     }
 
     private var isNowPlaying: Bool {
-        playback.currentTrackID == .episode(entry.id) && playback.sessionState == .active
+        playback.currentTrackID == .episode(entry.id)
+            && playback.sessionState == .active
+            && !playback.needsResumeFromSnapshot
     }
 }
 
@@ -699,12 +711,4 @@ extension RecentEpisode {
         )
         return (episode, show)
     }
-}
-
-private func lastPlayedDate(for entry: RecentEpisode) -> Date {
-    parseTimestamp(entry.last_played_at) ?? .distantPast
-}
-
-private var railCardBackground: Color {
-    Color(.secondarySystemGroupedBackground)
 }

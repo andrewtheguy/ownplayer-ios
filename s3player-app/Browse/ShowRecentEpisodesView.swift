@@ -10,6 +10,7 @@ import SwiftUI
 struct ShowRecentEpisodesView: View {
     let showId: Int
     let fallbackName: String
+    let isFromMonths: Bool
     @ObservedObject var auth: AuthViewModel
     @EnvironmentObject var playback: PlaybackController
     @State private var state: LoadState<RecentShowEpisodesResponse> = .idle
@@ -20,7 +21,7 @@ struct ShowRecentEpisodesView: View {
             .navigationTitle(loadedShowName ?? fallbackName)
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                await load()
+                await load(quietly: true)
                 didInitialLoad = true
             }
             .refreshable { await load() }
@@ -32,7 +33,7 @@ struct ShowRecentEpisodesView: View {
             // can't race the .task's initial load.
             .onChange(of: playback.completionTick) { _, _ in
                 guard didInitialLoad else { return }
-                Task { await load() }
+                Task { await load(quietly: true) }
             }
             .appToolbar(auth: auth)
     }
@@ -52,9 +53,25 @@ struct ShowRecentEpisodesView: View {
         case .loaded(let response) where response.episodes.isEmpty:
             EmptyStateView(message: "No episodes for this show yet.")
         case .loaded(let response):
-            List(response.episodes) { episode in
-                NavigationLink(value: routeKey(for: episode, show: response.show)) {
-                    ShowEpisodeRow(episode: episode)
+            List {
+                Section {
+                    ForEach(response.episodes) { episode in
+                        NavigationLink(value: routeKey(for: episode, show: response.show)) {
+                            ShowEpisodeRow(episode: episode)
+                        }
+                    }
+                }
+                if !isFromMonths {
+                    // Only the latest are above.
+                    Section {
+                        NavigationLink(value: response.show) {
+                            HStack {
+                                Label("All episodes by month", systemImage: "calendar")
+                                Spacer()
+                                CountBadge(count: response.show.episode_count)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -75,19 +92,9 @@ struct ShowRecentEpisodesView: View {
         return EpisodeRouteKey(episode: synthesizedEpisode, show: show)
     }
 
-    private func load() async {
-        guard let client = APIClient(auth: auth) else {
-            state = .failed("Not signed in.")
-            return
-        }
-        if case .loaded = state {} else { state = .loading }
-        do {
-            let response = try await client.listRecentShowEpisodes(showId: showId)
-            state = .loaded(response)
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-            state = .failed(errorMessage(error))
+    private func load(quietly: Bool = false) async {
+        await loadPage(into: $state, auth: auth, quietly: quietly) { client in
+            try await client.listRecentShowEpisodes(showId: showId)
         }
     }
 }
@@ -112,38 +119,13 @@ private struct ShowEpisodeRow: View {
                     .font(.subheadline)
                     .lineLimit(1)
             }
-            statusView
+            PlayStateView(
+                positionMs: episode.position_ms,
+                durationMs: episode.duration_ms,
+                completed: episode.completed,
+                lastPlayedAt: episode.last_played_at
+            )
         }
         .padding(.vertical, 2)
     }
-
-    @ViewBuilder
-    private var statusView: some View {
-        if let durationMs = episode.duration_ms,
-           !episode.completed,
-           episode.position_ms > 0,
-           durationMs > 0 {
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(
-                    value: Double(min(episode.position_ms, durationMs)),
-                    total: Double(durationMs)
-                )
-                .progressViewStyle(.linear)
-                .frame(maxWidth: 180)
-                Text("\(formatMs(episode.position_ms)) / \(formatMs(durationMs))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        } else if episode.completed {
-            let relative = episode.last_played_at.flatMap(formatRelativeOrNil) ?? ""
-            Text(relative.isEmpty ? "Completed" : "Completed · \(relative)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private func formatRelativeOrNil(_ iso: String) -> String? {
-    let result = formatRelativeLastPlayed(iso)
-    return result.isEmpty ? nil : result
 }

@@ -84,7 +84,9 @@ struct ContentView: View {
             NavigationStack(path: $navigation.path) {
                 StationsView(auth: auth)
             }
-            MiniNowPlayingBar(controller: playback)
+            if playback.currentTrack != nil {
+                MiniNowPlayingBar(controller: playback)
+            }
         }
         .environmentObject(playback)
         .environmentObject(navigation)

@@ -12,13 +12,21 @@ struct EpisodesView: View {
     let year: Int
     let month: Int
     @ObservedObject var auth: AuthViewModel
-    @State private var state: LoadState<[Episode]> = .idle
+    @EnvironmentObject private var playback: PlaybackController
+    @State private var state: LoadState<[ListedEpisode]> = .idle
 
     var body: some View {
         contentView
             .navigationTitle(monthTitle)
-            .task { await load() }
+            .task { await load(quietly: true) }
             .refreshable { await load() }
+            // The rows show where each episode was left, which these two change.
+            .onChange(of: playback.completionTick) { _, _ in
+                Task { await load(quietly: true) }
+            }
+            .onChange(of: playback.currentTrackTick) { _, _ in
+                Task { await load(quietly: true) }
+            }
             .appToolbar(auth: auth)
     }
 
@@ -33,7 +41,7 @@ struct EpisodesView: View {
             EmptyStateView(message: "No episodes in this month.")
         case .loaded(let episodes):
             List(episodes) { episode in
-                NavigationLink(value: EpisodeRouteKey(episode: episode, show: show)) {
+                NavigationLink(value: EpisodeRouteKey(episode: episode.episode, show: show)) {
                     EpisodeRow(episode: episode)
                 }
             }
@@ -41,28 +49,18 @@ struct EpisodesView: View {
     }
 
     private var monthTitle: String {
-        String(format: "%d-%02d", year, month)
+        "\(monthName(month)) \(year)"
     }
 
-    private func load() async {
-        guard let client = APIClient(auth: auth) else {
-            state = .failed("Not signed in.")
-            return
-        }
-        state = .loading
-        do {
-            let response = try await client.listEpisodes(showId: show.id, year: year, month: month)
-            state = .loaded(response.episodes)
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-            state = .failed(errorMessage(error))
+    private func load(quietly: Bool = false) async {
+        await loadPage(into: $state, auth: auth, quietly: quietly) { client in
+            try await client.listEpisodes(showId: show.id, year: year, month: month).episodes
         }
     }
 }
 
 private struct EpisodeRow: View {
-    let episode: Episode
+    let episode: ListedEpisode
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -86,6 +84,12 @@ private struct EpisodeRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            PlayStateView(
+                positionMs: episode.position_ms,
+                durationMs: episode.duration_ms,
+                completed: episode.completed,
+                lastPlayedAt: episode.last_played_at
+            )
         }
     }
 
