@@ -126,7 +126,14 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    gh workflow run release.yml -f mac_runner=macos-latest
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `unsigned` CI job builds and checks. Sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
+   or, when GitHub Actions is down or has no runner, `scripts/publish-release.sh`, which makes the same release on our own machines: it builds on `macvm` through the sibling `../devtools` and publishes from here. It takes the tip of the current branch, which must be pushed.
+
+   ```sh
+   scripts/publish-release.sh --build-only             # test build: publishes nothing
+   scripts/publish-release.sh                          # build, then publish
+   ```
+
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`, or the script there) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `unsigned` CI job builds and checks. Sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
 
 ## P2P core
 

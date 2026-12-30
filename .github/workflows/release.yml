@@ -37,8 +37,6 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.tag.outputs.version }}
-      build: ${{ steps.tag.outputs.build }}
       release_tag: ${{ steps.tag.outputs.release_tag }}
       release_title: ${{ steps.tag.outputs.release_title }}
       is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
@@ -54,31 +52,14 @@ jobs:
           # Tag and title come from the version declared in project.yml.
           # Whether it is a prerelease depends only on the branch (anything
           # but main).
-          versions="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' project.yml | sort -u)"
-          builds="$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' project.yml | sort -u)"
-          [[ -n "$versions" && "$(wc -l <<<"$versions")" -eq 1 ]] || {
-            echo "::error::project.yml must declare exactly one MARKETING_VERSION (found: $(paste -sd" " - <<<"$versions"))"
-            exit 1
-          }
-          [[ -n "$builds" && "$(wc -l <<<"$builds")" -eq 1 ]] || {
-            echo "::error::project.yml must declare exactly one CURRENT_PROJECT_VERSION (found: $(paste -sd" " - <<<"$builds"))"
-            exit 1
-          }
-          # The app's version is a bundle version: numbers and dots only.
-          [[ "$versions" =~ ^[0-9]+(\.[0-9]+)*$ ]] || {
-            echo "::error::MARKETING_VERSION must be numbers and dots, got '$versions'"
-            exit 1
-          }
-          version="$versions"
+          described="$(RELEASE_BRANCH="${GITHUB_REF#refs/heads/}" ci/unix/release.sh describe)"
+          version="$(sed -n 's/^version=//p' <<<"$described")"
           {
-            echo "version=$version"
-            echo "build=$builds"
             echo "release_tag=v$version"
+            echo "release_title=$(sed -n 's/^title=//p' <<<"$described")"
             if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-              echo "release_title=Prerelease v$version ($builds)"
               echo "is_prerelease=true"
             else
-              echo "release_title=Release v$version ($builds)"
               echo "is_prerelease=false"
             fi
           } >> "$GITHUB_OUTPUT"
@@ -145,70 +126,15 @@ jobs:
         # available in a job-level env block, hence a step.)
         run: echo "S3PLAYER_CI_BUILD_DIR=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
 
-      - name: Archive for iOS unsigned (Release) and check the bundle
-        # The same job CI runs: the release ships exactly what it checks (no
-        # signature or profile, the Release bundle id, background audio).
-        run: ci/ci.sh unsigned
-
-      - name: Check the app and package it
-        run: |
-          set -euo pipefail
-          archive_path="$S3PLAYER_CI_BUILD_DIR/s3player-app-ios-unsigned.xcarchive"
-          artifact_dir="$RUNNER_TEMP/s3player-app-artifacts"
-          app_path="$archive_path/Products/Applications/s3player-app.app"
-          package_root="$RUNNER_TEMP/s3player-app-ipa"
-
-          # The release is tagged from project.yml; the app must carry the
-          # same version.
-          expected="${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})"
-          plist="$app_path/Info.plist"
-          if [[ ! -f "$plist" ]]; then
-            echo "::error::Built app not found: no $plist"
-            exit 1
-          fi
-          short="$(plutil -extract CFBundleShortVersionString raw -o - "$plist")"
-          build="$(plutil -extract CFBundleVersion raw -o - "$plist")"
-          if [[ "$short ($build)" != "$expected" ]]; then
-            echo "::error::$plist reports version $short ($build), not $expected"
-            exit 1
-          fi
-
-          rm -rf "$artifact_dir" "$package_root"
-          mkdir -p "$artifact_dir" "$package_root/Payload"
-          ditto --norsrc --noextattr --noqtn --noacl \
-            "$app_path" \
-            "$package_root/Payload/s3player-app.app"
-          ditto -c -k --keepParent \
-            --norsrc --noextattr --noqtn --noacl \
-            "$package_root/Payload" \
-            "$artifact_dir/s3player-app-unsigned.ipa"
-          ditto -c -k --keepParent \
-            --norsrc --noextattr --noqtn --noacl \
-            "$archive_path" \
-            "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
-
-          unzip -tq "$artifact_dir/s3player-app-unsigned.ipa"
-          unzip -tq "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
-
-          if unzip -Z1 "$artifact_dir/s3player-app-unsigned.ipa" \
-            | grep -Eq '(^|/)(__MACOSX|\._)'; then
-            echo "::error::The IPA contains unexpected macOS metadata"
-            exit 1
-          fi
-
-      - name: Write the checksums
-        run: |
-          cd "$RUNNER_TEMP/s3player-app-artifacts"
-          shasum -a 256 \
-            s3player-app-unsigned.ipa \
-            s3player-app-ios-unsigned.xcarchive.zip \
-            > SHA256SUMS.txt
+      - name: Build, check and package the unsigned archive
+        # What scripts/publish-release.sh builds when there is no runner.
+        run: ci/unix/release.sh macos-arm64
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
           name: release-apps
-          path: ${{ runner.temp }}/s3player-app-artifacts/
+          path: tmp/release/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
