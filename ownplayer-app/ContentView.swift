@@ -24,7 +24,22 @@ final class NavigationCoordinator: ObservableObject {
     /// The server has a bucket for uploads. Their tab is left out until then.
     @Published private(set) var hasUploads = false
 
-    func setHasUploads(_ hasUploads: Bool) {
+    /// Ask the server whether it has uploads. A failure is not worth a word,
+    /// and leaves what was known. Whether it answered.
+    @discardableResult
+    func askForUploads(auth: AuthViewModel) async -> Bool {
+        guard let client = APIClient(auth: auth) else { return false }
+        do {
+            setHasUploads(try await client.status().uploads_enabled)
+            return true
+        } catch APIError.unauthorized {
+            auth.logout()
+        } catch {
+        }
+        return false
+    }
+
+    private func setHasUploads(_ hasUploads: Bool) {
         guard hasUploads != self.hasUploads else { return }
         if !hasUploads, tab == .uploads { tab = .home }
         self.hasUploads = hasUploads
@@ -154,6 +169,12 @@ struct ContentView: View {
         }
         // On an iPad the tabs can be a sidebar.
         .tabViewStyle(.sidebarAdaptable)
+        // Here and not on Home, whose tasks end when another tab is shown.
+        .task {
+            while !Task.isCancelled, !(await navigation.askForUploads(auth: auth)) {
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
         .environmentObject(playback)
         .environmentObject(navigation)
         .sheet(isPresented: $playback.isExpanded) {

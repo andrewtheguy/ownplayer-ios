@@ -84,19 +84,11 @@ struct HomeView: View {
                 Task { await loadRails() }
             }
         }
-        .refreshable {
-            isRefreshing = true
-            await loadAll()
-            isRefreshing = false
-        }
+        .refreshable { await refresh() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
-                    Task {
-                        isRefreshing = true
-                        await loadAll()
-                        isRefreshing = false
-                    }
+                    Task { await refresh() }
                 } label: {
                     if isRefreshing {
                         ProgressView()
@@ -250,7 +242,6 @@ struct HomeView: View {
         async let inProgressResult = client.listInProgress()
         async let recentResult = client.listRecentCompleted()
         async let favoritesResult = client.listFavorites()
-        async let statusResult = client.status()
 
         do {
             inProgressState = .loaded(try await inProgressResult.episodes)
@@ -278,15 +269,15 @@ struct HomeView: View {
         } catch {
             favoritesState = .failed(errorMessage(error))
         }
+    }
 
-        // Only for the way to the uploads: a failure is not worth a word, and
-        // what was known before stands.
-        do {
-            navigation.setHasUploads(try await statusResult.uploads_enabled)
-        } catch APIError.unauthorized {
-            auth.logout()
-        } catch {
-        }
+    /// Asked for by the user: also whether the server has uploads by now.
+    private func refresh() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        async let uploads = navigation.askForUploads(auth: auth)
+        await loadAll()
+        _ = await uploads
     }
 
     private func loadRails(showLoading: Bool = false) async {

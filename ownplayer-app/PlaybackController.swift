@@ -35,7 +35,7 @@ enum PlaybackPhase: Equatable {
 final class PlaybackController: ObservableObject {
     let auth: AuthViewModel
     let player = AudioPlayerViewModel()
-    let downloader = AudioDownloader()
+    let downloader: AudioDownloader
 
     /// The episode or upload that is played, or was last.
     @Published private(set) var currentTrack: Track?
@@ -128,12 +128,18 @@ final class PlaybackController: ObservableObject {
     /// after every successful `store.save(...)`; cleared on logout.
     private var cachedSnapshot: PlaybackSnapshot?
 
-    init(auth: AuthViewModel) {
+    private let defaults: UserDefaults
+
+    /// `storage` is where the snapshot, the queue and the audio are kept:
+    /// Application Support, unless a test gives a directory of its own.
+    init(auth: AuthViewModel, storage: URL? = nil, defaults: UserDefaults = .standard) {
         self.auth = auth
-        self.snapshotStore = try? PlaybackSnapshotStore()
-        self.pendingProgressStore = try? PendingProgressStore()
+        self.defaults = defaults
+        self.downloader = AudioDownloader(storage: storage)
+        self.snapshotStore = try? PlaybackSnapshotStore(storage: storage)
+        self.pendingProgressStore = try? PendingProgressStore(storage: storage)
         self.lastProgressSyncedAt =
-            UserDefaults.standard.object(forKey: Self.lastProgressSyncedAtKey) as? Date
+            defaults.object(forKey: Self.lastProgressSyncedAtKey) as? Date
         sessionState = auth.playerSessionToken != nil ? .active : .inactive
 
         // Lock-screen / Control Center "start playback" commands, and the end
@@ -1005,7 +1011,7 @@ final class PlaybackController: ObservableObject {
             // and save that over the other device's. What is still to be
             // loaded reads the position itself.
             if currentTrack != nil, !startsOnClaim || player.hasLoadedAudio {
-                await syncResumePositionFromServer(client: client)
+                await syncResumePositionFromServer(client: client, claimed: claim.session_token)
                 // The session may be gone by now, lost to another device or to
                 // sign-out, and even claimed anew: the start then waits for
                 // that claim.
@@ -1050,6 +1056,15 @@ final class PlaybackController: ObservableObject {
     /// The claim is what allows this start, so the session is not checked
     /// again. A replay gate or an unplayable file needs the user.
     private func startClaimedTrack() {
+        // Here, and not with the server's position: that may not have been
+        // read, and this one does not depend on it. With nothing loaded, the
+        // prepare applies it.
+        if player.hasLoadedAudio, let chosen = chosenStart, chosen.track == currentTrackID {
+            chosenStart = nil
+            resumePositionMs = chosen.positionMs
+            lastSavedPositionMs = -1
+            player.setResumePosition(toSeconds: Double(chosen.positionMs) / 1000)
+        }
         guard startsOnClaim else { return }
         startsOnClaim = false
         if !player.hasLoadedAudio {
@@ -1061,20 +1076,23 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    /// Move the current track to the server's position, right after a claim.
-    private func syncResumePositionFromServer(client: APIClient) async {
+    /// Move the current track to the server's position, right after the claim
+    /// that was answered with the token `claimed`.
+    private func syncResumePositionFromServer(client: APIClient, claimed: String) async {
         // What was queued while there was no session goes first.
         await sendQueuedProgress(client: client)
         guard let track = currentTrack else { return }
         do {
             let progress = try await latestProgress(track: track.id, client: client)
             // Another track was opened meanwhile: the answer is not about it.
-            guard currentTrackID == track.id else { return }
+            // Or this claim was lost, and maybe followed by another one, which
+            // asks for itself: the answer is too old to go by.
+            guard currentTrackID == track.id, auth.playerSessionToken == claimed else { return }
             let chosen = chosenStart?.track == track.id ? chosenStart : nil
             replayConfirmNeeded = chosen == nil && progress.completed
             let positionMs = chosen?.positionMs ?? progress.position_ms
-            if player.hasLoadedAudio {
-                chosenStart = nil
+            // A chosen start is applied by `startClaimedTrack`.
+            if player.hasLoadedAudio, chosen == nil {
                 player.setResumePosition(toSeconds: Double(positionMs) / 1000)
             }
             resumePositionMs = positionMs
@@ -1278,7 +1296,7 @@ final class PlaybackController: ObservableObject {
         guard isSignedIn(as: client) else { return }
         let now = Date()
         lastProgressSyncedAt = now
-        UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
+        defaults.set(now, forKey: Self.lastProgressSyncedAtKey)
     }
 
     private func isSignedIn(as client: APIClient) -> Bool {
@@ -1424,7 +1442,7 @@ final class PlaybackController: ObservableObject {
         currentAudioFormat = nil
         pendingProgressStore?.clear()
         lastProgressSyncedAt = nil
-        UserDefaults.standard.removeObject(forKey: Self.lastProgressSyncedAtKey)
+        defaults.removeObject(forKey: Self.lastProgressSyncedAtKey)
         player.stop()
         currentTrack = nil
         cachedChapters = []

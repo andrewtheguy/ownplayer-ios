@@ -28,6 +28,14 @@ final class AudioDownloader: NSObject {
         }
     }
 
+    private let storage: URL?
+
+    /// The audio is kept below `storage`, by default Application Support.
+    init(storage: URL? = nil) {
+        self.storage = storage
+        super.init()
+    }
+
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.default
         // Per plan: download on any connection (Wi-Fi or cellular).
@@ -70,7 +78,7 @@ final class AudioDownloader: NSObject {
             cancelActive()
         }
 
-        let destination = try Self.destinationURL(for: track, suggestedExtension: "mp3")
+        let destination = try destinationURL(for: track, suggestedExtension: "mp3")
         var request = URLRequest(url: remoteURL)
         request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         request.setValue("audio/*", forHTTPHeaderField: "Accept")
@@ -125,7 +133,7 @@ final class AudioDownloader: NSObject {
 
     /// Returns the local file URL for a track if present and non-empty, else nil.
     func cachedFileURL(track: TrackID) -> URL? {
-        guard let dir = try? Self.cacheDirectoryURL() else { return nil }
+        guard let dir = try? cacheDirectoryURL() else { return nil }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
             return nil
@@ -143,7 +151,7 @@ final class AudioDownloader: NSObject {
     }
 
     func purge(track: TrackID) throws {
-        guard let dir = try? Self.cacheDirectoryURL() else { return }
+        guard let dir = try? cacheDirectoryURL() else { return }
         let fm = FileManager.default
         let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         let stem = "\(Self.fileStem(track))."
@@ -153,7 +161,7 @@ final class AudioDownloader: NSObject {
     }
 
     func purgeAllExcept(track: TrackID) throws {
-        guard let dir = try? Self.cacheDirectoryURL() else { return }
+        guard let dir = try? cacheDirectoryURL() else { return }
         let fm = FileManager.default
         let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         let keepStem = "\(Self.fileStem(track))."
@@ -163,7 +171,7 @@ final class AudioDownloader: NSObject {
     }
 
     func purgeAll() throws {
-        guard let dir = try? Self.cacheDirectoryURL() else { return }
+        guard let dir = try? cacheDirectoryURL() else { return }
         let fm = FileManager.default
         let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for entry in entries {
@@ -176,9 +184,9 @@ final class AudioDownloader: NSObject {
     /// Application Support/AudioCache/episodes/, for uploads too. Survives
     /// restart so cached audio is available offline; excluded from iCloud
     /// backup so multi-MB clips don't inflate backups.
-    static func cacheDirectoryURL() throws -> URL {
+    func cacheDirectoryURL() throws -> URL {
         let fm = FileManager.default
-        let support = try fm.url(
+        let support = try storage ?? fm.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
@@ -208,9 +216,9 @@ final class AudioDownloader: NSObject {
         }
     }
 
-    private static func destinationURL(for track: TrackID, suggestedExtension: String) throws -> URL {
+    private func destinationURL(for track: TrackID, suggestedExtension: String) throws -> URL {
         let dir = try cacheDirectoryURL()
-        return dir.appendingPathComponent("\(fileStem(track)).\(suggestedExtension)", isDirectory: false)
+        return dir.appendingPathComponent("\(Self.fileStem(track)).\(suggestedExtension)", isDirectory: false)
     }
 
     /// Map a Content-Type / suggested filename to a file extension. Falls back to
@@ -285,7 +293,7 @@ extension AudioDownloader: URLSessionDownloadDelegate {
             // doesn't sit on disk as `.mp3`.
             let finalURL: URL
             do {
-                let dir = try Self.cacheDirectoryURL()
+                let dir = try self.cacheDirectoryURL()
                 finalURL = dir.appendingPathComponent("\(Self.fileStem(track)).\(ext)", isDirectory: false)
             } catch {
                 self.completeWithError(.fileSystem(error))
