@@ -3,7 +3,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "S3PlayerApp",
+    name: "OwnPlayerApp",
     platforms: [
         .iOS("18.4")
     ],

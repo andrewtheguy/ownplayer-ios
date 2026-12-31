@@ -124,7 +124,7 @@ jobs:
         # Everything ci/ci.sh builds goes there instead of ./build/ci: the
         # runner empties it after the job. (The runner context is not
         # available in a job-level env block, hence a step.)
-        run: echo "S3PLAYER_CI_BUILD_DIR=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+        run: echo "OWNPLAYER_CI_BUILD_DIR=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
 
       - name: Build, check and package the unsigned archive
         # What scripts/publish-release.sh builds when there is no runner.

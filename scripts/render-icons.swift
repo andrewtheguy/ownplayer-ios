@@ -51,7 +51,7 @@ func absoluteURL(for path: String) -> URL {
 func defaultOutputDirectory() -> URL {
     let scriptURL = absoluteURL(for: CommandLine.arguments[0]).standardizedFileURL
     let repoRoot = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-    return repoRoot.appendingPathComponent("s3player-app/Assets.xcassets/AppIcon.appiconset")
+    return repoRoot.appendingPathComponent("ownplayer-app/Assets.xcassets/AppIcon.appiconset")
 }
 
 let outDir = CommandLine.arguments.count > 1

@@ -39,9 +39,9 @@ case "${1:-}" in
   prepare) ;; # nothing to share: there is one target
 
   macos-arm64)
-    build_dir="${S3PLAYER_CI_BUILD_DIR:-build/ci}"
-    archive="$build_dir/s3player-app-ios-unsigned.xcarchive"
-    app="$archive/Products/Applications/s3player-app.app"
+    build_dir="${OWNPLAYER_CI_BUILD_DIR:-build/ci}"
+    archive="$build_dir/ownplayer-app-ios-unsigned.xcarchive"
+    app="$archive/Products/Applications/ownplayer-app.app"
     out=tmp/release
     package="$build_dir/ipa"
 
@@ -58,16 +58,16 @@ case "${1:-}" in
     rm -rf "$out" "$package"
     mkdir -p "$out" "$package/Payload"
     plain=(--norsrc --noextattr --noqtn --noacl)
-    ditto "${plain[@]}" "$app" "$package/Payload/s3player-app.app"
-    ditto -c -k --keepParent "${plain[@]}" "$package/Payload" "$out/s3player-app-unsigned.ipa"
-    ditto -c -k --keepParent "${plain[@]}" "$archive" "$out/s3player-app-ios-unsigned.xcarchive.zip"
+    ditto "${plain[@]}" "$app" "$package/Payload/ownplayer-app.app"
+    ditto -c -k --keepParent "${plain[@]}" "$package/Payload" "$out/ownplayer-app-unsigned.ipa"
+    ditto -c -k --keepParent "${plain[@]}" "$archive" "$out/ownplayer-app-ios-unsigned.xcarchive.zip"
 
-    for f in s3player-app-unsigned.ipa s3player-app-ios-unsigned.xcarchive.zip; do
+    for f in ownplayer-app-unsigned.ipa ownplayer-app-ios-unsigned.xcarchive.zip; do
       unzip -tq "$out/$f"
       names="$(unzip -Z1 "$out/$f")"
       ! grep -E '(^|/)(__MACOSX|\._)' <<<"$names" || die "$f contains unexpected macOS metadata"
     done
-    (cd "$out" && shasum -a 256 s3player-app-unsigned.ipa s3player-app-ios-unsigned.xcarchive.zip > SHA256SUMS.txt)
+    (cd "$out" && shasum -a 256 ownplayer-app-unsigned.ipa ownplayer-app-ios-unsigned.xcarchive.zip > SHA256SUMS.txt)
     ;;
 
   *) echo "usage: $0 describe | prepare | macos-arm64" >&2; exit 2 ;;

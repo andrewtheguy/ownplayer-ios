@@ -15,26 +15,26 @@
 #   simulator  Debug build for the iOS Simulator (generic destination: needs
 #              no particular simulator installed)
 #   smoke      boot a simulator, install the build, launch it, check it stays up
-#   unit       the unit tests (s3player-app-tests) on that simulator
+#   unit       the unit tests (ownplayer-app-tests) on that simulator
 #   unsigned   Release iOS device archive with signing off, plus assertions on
 #              the archived bundle
 #   device     signed Debug device-slice .app — what scripts/run-device-ios.sh
 #              builds; proves the signing setup without a phone
-#   core       build the P2P core from the sibling ../s3player working tree
+#   core       build the P2P core from the sibling ../ownplayer working tree
 #              (its build-apple.sh) and make every job named after it link
 #              that build instead of the pinned release
 #
 # `device` is not in the default set: it signs, so it only works on a host
 # holding the team's signing key, and the default set has to run anywhere.
 # Nor is `core`: it compiles Rust for two targets, which is minutes, and
-# only matters while ../s3player's crates/s3player-core is changing. Name it
+# only matters while ../ownplayer's crates/ownplayer-core is changing. Name it
 # first: `ci/ci.sh core simulator smoke`.
 #
 # Which core a job links, the pinned release or a local build, is decided
-# when the project is generated: S3PLAYER_LOCAL_XCFRAMEWORK=1 in the
+# when the project is generated: OWNPLAYER_LOCAL_XCFRAMEWORK=1 in the
 # environment (which `core` sets for the rest of the run) picks the local one.
 #
-# Products go under build/ci; S3PLAYER_CI_BUILD_DIR moves them (the GitHub
+# Products go under build/ci; OWNPLAYER_CI_BUILD_DIR moves them (the GitHub
 # workflow points it at the runner's temp dir).
 #
 # Dialect: bash 3.2 (what macOS ships).
@@ -45,17 +45,17 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ALL_JOBS=(simulator smoke unit unsigned device core)
 DEFAULT_JOBS=(simulator smoke unit unsigned)
 
-PROJECT=s3player-app.xcodeproj
-SCHEME=s3player-app
-APP=s3player-app.app
-RELEASE_BUNDLE_ID=andrewtheguy.s3player.s3player-app
+PROJECT=ownplayer-app.xcodeproj
+SCHEME=ownplayer-app
+APP=ownplayer-app.app
+RELEASE_BUNDLE_ID=andrewtheguy.ownplayer.ownplayer-app
 # The simulator `smoke` and `unit` run on. A name rather than a UDID: whichever iOS
 # runtime is installed gets used.
-SIM_NAME=${S3PLAYER_CI_SIM:-iPhone 17}
-BUILD_DIR=${S3PLAYER_CI_BUILD_DIR:-build/ci}
+SIM_NAME=${OWNPLAYER_CI_SIM:-iPhone 17}
+BUILD_DIR=${OWNPLAYER_CI_BUILD_DIR:-build/ci}
 DERIVED_SIM=$BUILD_DIR/DerivedData-sim
 DERIVED_DEVICE=$BUILD_DIR/DerivedData-device
-ARCHIVE=$BUILD_DIR/s3player-app-ios-unsigned.xcarchive
+ARCHIVE=$BUILD_DIR/ownplayer-app-ios-unsigned.xcarchive
 
 usage() { echo "usage: $0 [--list] [${ALL_JOBS[*]}]" >&2; exit 2; }
 
@@ -85,10 +85,10 @@ command -v xcodegen >/dev/null || die 'xcodegen not found (brew install xcodegen
 # The .xcodeproj is generated and gitignored, so every job starts from a
 # project regenerated out of project.yml.
 generate() {
-    if [ "${S3PLAYER_LOCAL_XCFRAMEWORK:-}" = 1 ]; then
-        [ -e Packages/S3PlayerP2P/local/libs3player-app.xcframework ] \
-            || die 'local P2P core not found: run (cd ../s3player && ./build-apple.sh release), or the core job'
-        info 'linking the local P2P core (S3PLAYER_LOCAL_XCFRAMEWORK=1)'
+    if [ "${OWNPLAYER_LOCAL_XCFRAMEWORK:-}" = 1 ]; then
+        [ -e Packages/OwnPlayerP2P/local/libownplayer-app.xcframework ] \
+            || die 'local P2P core not found: run (cd ../ownplayer && ./build-apple.sh release), or the core job'
+        info 'linking the local P2P core (OWNPLAYER_LOCAL_XCFRAMEWORK=1)'
     fi
     xcodegen generate
 }
@@ -97,10 +97,10 @@ generate() {
 # generated project is left pointing at the local build: regenerate (any job
 # without the variable set does) to go back to the pinned release.
 job_core() {
-    step 'build the P2P core from ../s3player'
-    [ -d ../s3player ] || die 'no sibling ../s3player checkout'
-    ( cd ../s3player && ./build-apple.sh release )
-    export S3PLAYER_LOCAL_XCFRAMEWORK=1
+    step 'build the P2P core from ../ownplayer'
+    [ -d ../ownplayer ] || die 'no sibling ../ownplayer checkout'
+    ( cd ../ownplayer && ./build-apple.sh release )
+    export OWNPLAYER_LOCAL_XCFRAMEWORK=1
 }
 
 # A generic destination, so the build does not depend on which simulators the
@@ -212,7 +212,7 @@ job_unsigned() {
 # work — the phone's UDID only has to be in the provisioning profile.
 job_device() {
     step 'signed device build'
-    local team=${S3PLAYER_CI_TEAM:-}
+    local team=${OWNPLAYER_CI_TEAM:-}
     if [ -z "$team" ]; then
         team=$(awk -F= '/^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=/ {
             sub(/\/\/.*$/, "", $2); gsub(/[[:space:]"]/, "", $2); if ($2 != "") { print $2; exit } }' \

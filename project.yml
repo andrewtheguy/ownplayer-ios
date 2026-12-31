@@ -1,16 +1,16 @@
-# XcodeGen spec for the s3player iOS app.
+# XcodeGen spec for the OwnPlayer iOS app.
 #
 # Generate the Xcode project with:   xcodegen generate
-# Then open s3player-app.xcodeproj and run. The .xcodeproj is generated output
+# Then open ownplayer-app.xcodeproj and run. The .xcodeproj is generated output
 # and gitignored: change this file, not the project.
 #
 # One target (iPhone, iPad): Swift, plus the
 # Rust P2P client core linked as a static library (see packages: below). The
 # build settings below are the ones the Xcode-created project carried.
-name: s3player-app
+name: ownplayer-app
 
 options:
-  bundleIdPrefix: andrewtheguy.s3player
+  bundleIdPrefix: andrewtheguy.ownplayer
   deploymentTarget:
     iOS: "18.4"
   createIntermediateGroups: true
@@ -21,12 +21,12 @@ options:
   settingPresets: project
 
 packages:
-  # The P2P client core: a local package (Packages/S3PlayerP2P) whose binary
-  # target downloads the xcframework a ../s3player release publishes, pinned by
+  # The P2P client core: a local package (Packages/OwnPlayerP2P) whose binary
+  # target downloads the xcframework a ../ownplayer release publishes, pinned by
   # URL + checksum, or links a local build of it when
-  # S3PLAYER_LOCAL_XCFRAMEWORK=1 at generation and build time.
-  S3PlayerP2P:
-    path: Packages/S3PlayerP2P
+  # OWNPLAYER_LOCAL_XCFRAMEWORK=1 at generation and build time.
+  OwnPlayerP2P:
+    path: Packages/OwnPlayerP2P
 
 # Signing lives in Developer.xcconfig, which #include?s the gitignored
 # per-developer Developer.local.xcconfig. Copy Developer.local.xcconfig.sample
@@ -40,16 +40,16 @@ configFiles:
 # One explicit shared scheme: the project is regenerated, so a scheme Xcode
 # auto-creates in xcuserdata would not survive, and scripts/ and ci/ name it.
 schemes:
-  s3player-app:
+  ownplayer-app:
     build:
       targets:
-        s3player-app: all
+        ownplayer-app: all
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - s3player-app-tests
+        - ownplayer-app-tests
     profile:
       config: Release
     analyze:
@@ -75,23 +75,23 @@ settings:
       VALIDATE_PRODUCT: YES
 
 targets:
-  s3player-app:
+  ownplayer-app:
     type: application
     supportedDestinations: [iOS]
     sources:
-      - s3player-app
+      - ownplayer-app
     dependencies:
-      - package: S3PlayerP2P
-        product: libs3player-app
+      - package: OwnPlayerP2P
+        product: libownplayer-app
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.17"
-        CURRENT_PROJECT_VERSION: "17"
-        # The ../s3player release the P2P core is pinned to
-        # (Packages/S3PlayerP2P/Package.swift); scripts/bump-xcframework.sh
+        MARKETING_VERSION: "0.0.18"
+        CURRENT_PROJECT_VERSION: "18"
+        # The ../ownplayer release the P2P core is pinned to
+        # (Packages/OwnPlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
-        S3PLAYER_CORE_VERSION: "0.1.5"
+        OWNPLAYER_CORE_VERSION: "0.1.5"
         TARGETED_DEVICE_FAMILY: "1,2"
         # iOS only: no Catalyst build, and the iPad app is not offered to Macs.
         SUPPORTS_MACCATALYST: NO
@@ -99,7 +99,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # The P2P core is a C interface (P2P/P2PCore.swift calls it) in a
         # static library, which does not carry its own system dependencies.
-        SWIFT_OBJC_BRIDGING_HEADER: s3player-app/Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: ownplayer-app/Bridging-Header.h
         OTHER_LDFLAGS:
           - $(inherited)
           - -lresolv
@@ -121,7 +121,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         # P2P connects straight to a server on the same network when it can,
         # which the system asks the user about once, with this text.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects directly to your s3player server when it is on the same network."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects directly to your OwnPlayer server when it is on the same network."
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         LD_RUNPATH_SEARCH_PATHS:
@@ -139,26 +139,26 @@ targets:
         # (scripts/render-icons-debug.swift), so it installs beside a Release
         # build instead of replacing it.
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app.debug
+          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.ownplayer.ownplayer-app.debug
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Debug
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app
+          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.ownplayer.ownplayer-app
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   # Unit tests, hosted by the app so they can @testable import it. Run by
   # `ci/ci.sh unit`.
-  s3player-app-tests:
+  ownplayer-app-tests:
     type: bundle.unit-test
     supportedDestinations: [iOS]
     sources:
-      - s3player-app-tests
+      - ownplayer-app-tests
     dependencies:
-      - target: s3player-app
+      - target: ownplayer-app
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app.tests
+        PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.ownplayer.ownplayer-app.tests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/s3player-app.app/s3player-app
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ownplayer-app.app/ownplayer-app
         BUNDLE_LOADER: $(TEST_HOST)
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
