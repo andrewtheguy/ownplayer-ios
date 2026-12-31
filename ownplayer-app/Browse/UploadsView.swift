@@ -64,9 +64,11 @@ struct UploadsView: View {
         }
     }
 
-    /// An upload has no page of its own: it is played, or shown playing.
+    /// An upload has no page of its own: it is played, or shown playing. While
+    /// another device has the session, the current one is picked anew too, for
+    /// the take-over to play it.
     private func open(_ upload: Upload) {
-        if playback.currentTrackID == .upload(upload.key) {
+        if playback.currentTrackID == .upload(upload.key), playback.sessionState != .displaced {
             playback.expand()
         } else {
             playback.play(.upload(upload))
