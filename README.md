@@ -157,26 +157,26 @@ The first screen offers two ways to reach the server, and asks for the site pass
 - **API URL**: **Host** is the backend base URL (e.g. `https://ownplayer.local.168234.xyz`).
 - **P2P (experimental)**: **Server endpoint ID** is the 64-character ID a server started with `ownplayer server --p2p` logs at startup (and `ownplayer p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
 
-The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
+The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign out** in the "…" menu clears it.
 
 Over P2P the API is the same one: requests go to a bridge inside the app at `http://127.0.0.1:<port>`, which carries them to the server. The server is always found through the public address lookup: iOS allows an app to look on the local network over mDNS only with a special entitlement. A server on the same network is still connected to directly, for which the system asks for local network access once.
 
-The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of the home list.
+The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of Home.
 
 ## Features
 
 ### Browse
 
-- **Home (`StationsView`)** — in order:
+- Three tabs, each with a place of its own that is kept while another is shown: **Home**, **Stations**, and **Uploads** when the server has a bucket for them (`uploads_enabled` in `GET /api/v1/status`). Tapping the tab shown goes back to its root. On an iPad the tabs can be a sidebar. The mini bar is above the tabs on every screen.
+- **Home (`HomeView`)** — what was listened to, in order:
   - **Continue listening** — incomplete episodes from `GET /api/v1/player/in-progress`, with a horizontal rail of cards showing show name, date, time slot, and a position/duration progress bar. A card's play button resumes the episode; the rest of the card opens its details.
   - **Favorites** — favorite shows from `GET /api/v1/shows/favorites`, each opening the show's latest episodes.
   - **Recently completed** — completed episodes from `GET /api/v1/player/recent-completed`.
-  - **Uploads** — a row linking to the uploads, when the server has a bucket for them (`uploads_enabled` in `GET /api/v1/status`).
-  - **Stations** — list rows linking into the per-station show list.
-  - A rail with nothing in it is left out.
+  - A rail with nothing in it is left out. With none at all, Home says so and links to the stations.
   - Rails refresh whenever the home screen reappears (e.g. when popping back from the player); pull-to-refresh refreshes everything.
-- Drilling: `ShowsView` (with a search field that filters the station's shows by name) → `MonthsView` (year-grouped sections, months by name, and a link to the show's latest episodes) → `EpisodesView` (rows with `yyyy-MM-dd` date + `HH:MM–HH:MM` time slot, and where each episode was left). A show's latest episodes link back to all of them by month.
+- **Stations (`StationsView`)** — the station list, and from there `ShowsView` (with a search field that filters the station's shows by name) → `MonthsView` (year-grouped sections, months by name, and a link to the show's latest episodes) → `EpisodesView` (rows with `yyyy-MM-dd` date + `HH:MM–HH:MM` time slot, and where each episode was left, under the show's name). Rows say what they count ("34 episodes"), and an episode's page is named for its date. A show's latest episodes link back to all of them by month.
 - Tapping an episode opens an episode details screen first, which loads chapter data from `GET /api/v1/shows/episodes/{id}`. Its main button plays, resumes, pauses or replays the episode, and tapping a chapter plays from there.
+- **"Playing here"** marks what this device plays or has paused, the same way on a card, in a list, on the episode's page and in the player. It is shown only while this app holds the player session, never for what another device plays.
 - A list keeps its content and its place while it is loaded again, such as when coming back to it.
 - **Uploads (`UploadsView`)** — audio files of the user's own from `GET /api/v1/uploads`, newest first, each with when it was uploaded and where it was left. Tapping one plays it. They are added and deleted from the desktop client or the website, not from here, and are not in the home rails.
 
@@ -196,12 +196,13 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 
 The backend allows exactly one active player session at a time. The app:
 
-- Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`. It is claimed once the audio has been downloaded and opened, so a file that cannot be played does not stop another device. When the app knows that another device took playback over, Play does not claim: the player says so and offers **Take Over**.
+- Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`. It is claimed once the audio has been downloaded and opened, so a file that cannot be played does not stop another device. When the app knows that another device took playback over, Play does not claim: the player says so and offers to take over.
+- **Takes over before anything is downloaded or played.** While another device is known to have the session, a track that is picked is only shown, and before a download a stored session is checked with the server. Losing the session stops a download on its way. Taking over plays only what was asked for: what was picked, or was playing or loading when the other device took over. What the last run left, or was paused, stays silent. The button says which it will be: **Take over and play** (**Play here** in the mini bar) or **Take over**. Either way the track moves to the position the other device reached, and the controls wait for it.
 - Asks before claiming for a change only the active player may make (**Mark as completed** from the details screen, or removing an episode from Continue listening).
 - Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, and the `progress` `POST` and `DELETE`).
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout; over P2P the connection to the server is made first, outside that timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
-- Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
-- Asks again, without waiting for the heartbeat, at the two moments a stale token would otherwise go unnoticed: when the app comes back to the front (iOS stops the heartbeat with the app), and before audio starts, whatever asked for it: Play in the app, an episode that finished loading, the lock screen or a headset, the end of an interruption. On 409 nothing plays and the player offers **Take Over**; with no answer within 5s (offline; over P2P 10s, which includes connecting) audio starts anyway and the next progress write settles it. One start waits at a time, and a Pause from the lock screen or a headset, another episode, or **Mark as completed** withdraws it. The start right after a claim is not checked again, but is withdrawn the same way while the claim is out.
+- Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers to take over.
+- Asks again, without waiting for the heartbeat, at the two moments a stale token would otherwise go unnoticed: when the app comes back to the front (iOS stops the heartbeat with the app), and before audio starts, whatever asked for it: Play in the app, an episode that finished loading, the lock screen or a headset, the end of an interruption. On 409 nothing plays and the player offers to take over; with no answer within 5s (offline; over P2P 10s, which includes connecting) audio starts anyway and the next progress write settles it. One start waits at a time, and a Pause from the lock screen or a headset, another episode, or **Mark as completed** withdraws it. The start right after a claim is not checked again, but is withdrawn the same way while the claim is out.
 - With no token and no network, Play on an episode whose audio is on disk plays it without a session and queues its progress. If the server answers while that episode is being prepared, the session is claimed as usual. Known limit: once it plays, nothing claims the session when the network comes back; the queue is sent with the next claim (another episode, a takeover, a relaunch, or a change that asks for one, which leaves what plays alone).
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST` (`/api/v1/player/episodes/{id}/progress`, or `/api/v1/uploads/progress` for an upload) with `completed: true`.
 - A write that fails for a network reason is queued, one entry per episode or upload. The queue is sent after the next write the server accepts, and before the server is asked where to resume, so a position reached offline is the one playback resumes from. An entry the server answers with 404 (the episode or upload is gone) or 422 is dropped; when a 404 is for the track being played, the app says it is no longer on the server, plays on from the position it has itself, and sends no more for it. Removing an episode from Continue listening drops its entry too.
@@ -214,7 +215,7 @@ The app is a single SwiftUI target. Its only dependency is the P2P core, a Rust 
 - **`AuthViewModel`** — owns the connection mode (URL or P2P), the host, the bearer token, and the player session token (all in `UserDefaults`, except the P2P host, which is the bridge's address and new at every launch) and the iroh key of a P2P sign-in (made for the sign-in attempt, kept in `UserDefaults` from when it succeeds until sign-out, so the session is the same endpoint each time it starts); starts the P2P session at launch and again after the app has sat in the background with nothing playing, where iOS suspends it; runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
 - **`P2PCore`** — the wrapper around the Rust core's C interface: makes the key a sign-in's sessions run under, starts and stops the P2P session, whose loopback bridge is the host everything else talks to, tells it when the network changes, and reads a snapshot of its connection's paths for the status sheet. Nothing else in the app knows which transport is in use.
 - **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
-- **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails and the uploads. Each loads its own data through `APIClient`.
+- **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus Home and the uploads. Each loads its own data through `APIClient`. `NavigationCoordinator` holds the tab shown and each tab's path. What more than one screen shows of a track (its header, the "Playing here" mark, a chapter's summary) is one part in `TrackViews.swift`. Labels, headings and buttons are in sentence case.
 - **`PlaybackController`** — one instance for the whole app. Owns the current track (`Track`: an episode or an upload), the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
 - **`AudioDownloader`** — downloads a track's file into the app's cache with the bearer token.
 - **`AudioPlayerViewModel`** — the `AVPlayer` wrapper: prepare/seek/skip, time observation, and the lock-screen / Control Center metadata and remote commands.
@@ -230,8 +231,8 @@ The server serves one API version at a time and answers 400 for any other. The a
 | Method | Path | Notes |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/login` | Site password → bearer token. |
-| `GET` | `/api/v1/status` | The server's version, for the status sheet, and whether it has uploads, for the home screen. |
-| `GET` | `/api/v1/shows/stations` | Home stations list. |
+| `GET` | `/api/v1/status` | The server's version, for the status sheet, and whether it has uploads, for their tab. |
+| `GET` | `/api/v1/shows/stations` | Stations list. |
 | `GET` | `/api/v1/shows/stations/{station}/shows` | Per-station shows. |
 | `GET` | `/api/v1/shows/favorites` | Favorite shows on the home screen. |
 | `POST` / `DELETE` | `/api/v1/shows/{show_id}/favorite` | Add or remove a favorite. |

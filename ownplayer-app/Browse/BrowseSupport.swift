@@ -59,32 +59,50 @@ struct ShowRecentEpisodesRouteKey: Hashable {
     var isFromMonths = false
 }
 
-/// The uploads' page.
-struct UploadsRouteKey: Hashable {}
+/// "1 show", "34 episodes".
+func counted(_ count: Int, _ noun: String) -> String {
+    "\(count) \(noun)\(count == 1 ? "" : "s")"
+}
 
-struct CountBadge: View {
+/// A row that leads to a number of things, and says what they are.
+struct CountedRow: View {
+    let title: String
     let count: Int
+    let noun: String
 
     var body: some View {
-        Text("\(count)")
+        HStack {
+            Text(title)
+            Spacer()
+            CountText(count: count, noun: noun)
+        }
+    }
+}
+
+struct CountText: View {
+    let count: Int
+    let noun: String
+
+    var body: some View {
+        Text(counted(count, noun))
             .font(.caption.monospacedDigit())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.15), in: Capsule())
             .foregroundStyle(.secondary)
     }
 }
 
-/// Where a track was left, in a list's row: how far, or that it is completed.
-/// Nothing for one never played.
+/// How a track stands, in a list's row: that this device plays it, how far it
+/// was left, or that it is completed. Nothing for one never played.
 struct PlayStateView: View {
+    let isPlayingHere: Bool
     let positionMs: Int
     let durationMs: Int?
     let completed: Bool
     let lastPlayedAt: String?
 
     var body: some View {
-        if completed {
+        if isPlayingHere {
+            PlayingHereLabel()
+        } else if completed {
             CompletedLabel(lastPlayedAt: lastPlayedAt)
         } else if positionMs > 0 {
             VStack(alignment: .leading, spacing: 4) {
@@ -126,6 +144,11 @@ struct CompletedLabel: View {
 let claimFailedMessage = "Couldn't take over playback. Try again."
 
 extension View {
+    /// Else a row's separator starts at the text of a label inside it.
+    func rowSeparatorAtLeadingEdge() -> some View {
+        alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+
     /// Asks before claiming the player session for a change only its holder
     /// may make, such as marking an episode completed: it stops a device that
     /// is playing. `onAnswer` is told whether it is held then.
@@ -135,7 +158,7 @@ extension View {
         onAnswer: @escaping (_ isHeld: Bool) -> Void
     ) -> some View {
         alert("Take over playback?", isPresented: isPresented) {
-            Button("Take Over") {
+            Button("Take over") {
                 Task { onAnswer(await playback.claimSession()) }
             }
             Button("Cancel", role: .cancel) { }

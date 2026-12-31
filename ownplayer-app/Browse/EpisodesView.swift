@@ -40,9 +40,21 @@ struct EpisodesView: View {
         case .loaded(let episodes) where episodes.isEmpty:
             EmptyStateView(message: "No episodes in this month.")
         case .loaded(let episodes):
-            List(episodes) { episode in
-                NavigationLink(value: EpisodeRouteKey(episode: episode.episode, show: show)) {
-                    EpisodeRow(episode: episode)
+            List {
+                // Whose month it is: the page may have been reached without
+                // the show's own.
+                Section {
+                    ForEach(episodes) { episode in
+                        NavigationLink(value: EpisodeRouteKey(episode: episode.episode, show: show)) {
+                            EpisodeRow(
+                                episode: episode,
+                                isPlayingHere: playback.isPlayingHere(.episode(episode.id))
+                            )
+                        }
+                    }
+                } header: {
+                    Text(show.name)
+                        .textCase(nil)
                 }
             }
         }
@@ -61,6 +73,7 @@ struct EpisodesView: View {
 
 private struct EpisodeRow: View {
     let episode: ListedEpisode
+    let isPlayingHere: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -79,18 +92,20 @@ private struct EpisodeRow: View {
                         .foregroundStyle(.secondary)
                 }
                 if let chapters = episode.chapters, !chapters.isEmpty {
-                    Text("\(chapters.count) chapter\(chapters.count == 1 ? "" : "s")")
+                    Text(counted(chapters.count, "chapter"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             PlayStateView(
+                isPlayingHere: isPlayingHere,
                 positionMs: episode.position_ms,
                 durationMs: episode.duration_ms,
                 completed: episode.completed,
                 lastPlayedAt: episode.last_played_at
             )
         }
+        .rowSeparatorAtLeadingEdge()
     }
 
     private func formattedDate(_ date: Date) -> String {

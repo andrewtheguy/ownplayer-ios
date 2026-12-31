@@ -20,7 +20,7 @@ enum AppVersion {
 }
 
 /// Centered, quiet version line: the last thing on the sign-in screen and on
-/// the Stations list, so the build on a device can be told without a Mac.
+/// the Home list, so the build on a device can be told without a Mac.
 struct AppVersionFooter: View {
     var body: some View {
         Text("Version \(AppVersion.current)")

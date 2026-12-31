@@ -47,11 +47,11 @@ struct MonthsView: View {
                             NavigationLink(
                                 value: MonthRouteKey(show: show, year: bucket.year, month: bucket.month)
                             ) {
-                                HStack {
-                                    Text(monthName(bucket.month))
-                                    Spacer()
-                                    CountBadge(count: bucket.episode_count)
-                                }
+                                CountedRow(
+                                    title: monthName(bucket.month),
+                                    count: bucket.episode_count,
+                                    noun: "episode"
+                                )
                             }
                         }
                     }

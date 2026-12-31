@@ -26,7 +26,7 @@ struct EpisodeDetailView: View {
             detailsSections
             chapterSummariesSection
         }
-        .navigationTitle("Episode")
+        .navigationTitle(DateFormatter.sharedISODate.string(from: displayedEpisode.aired_on))
         .navigationBarTitleDisplayMode(.inline)
         .appToolbar(auth: auth)
         .task(id: route.episode.id) {
@@ -60,51 +60,26 @@ struct EpisodeDetailView: View {
         }
     }
 
+    private var track: Track { .episode(displayedEpisode, show: displayedShow) }
+
     private var summarySection: some View {
         Section {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(displayedShow.name)
-                        .font(.title2.weight(.bold))
-                        .lineLimit(2)
-
-                    if let title = displayedEpisode.title {
-                        Text(title)
-                            .font(.headline)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Text(DateFormatter.sharedISODate.string(from: displayedEpisode.aired_on))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 6) {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                    Text(displayedShow.station)
-                    let slot = formatTimeSlot(displayedEpisode.time_slot)
-                    if !slot.isEmpty {
-                        Text("·")
-                        Text(slot)
-                    }
-                    if isCurrent, let format = playback.currentAudioFormat, !format.isEmpty {
-                        Text("·")
-                        Text(format.uppercased())
-                            .accessibilityLabel("Audio format \(format.uppercased())")
-                    }
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                TrackHeader(
+                    track: track,
+                    isPlayingHere: playback.isPlayingHere(track.id),
+                    format: isCurrent ? playback.currentAudioFormat : nil,
+                    isCompleted: savedProgress?.completed == true,
+                    lastPlayedAt: savedProgress?.last_played_at
+                )
 
                 EpisodePlayButton(
                     controller: playback,
-                    track: .episode(displayedEpisode, show: displayedShow),
+                    track: track,
                     savedProgress: savedProgress
                 )
 
-                if let savedProgress, savedProgress.completed {
-                    CompletedLabel(lastPlayedAt: savedProgress.last_played_at)
-                } else {
+                if savedProgress?.completed != true {
                     if !isCurrent, let savedPositionText {
                         Label(savedPositionText, systemImage: "clock.arrow.circlepath")
                             .font(.footnote.monospacedDigit())
@@ -180,7 +155,7 @@ struct EpisodeDetailView: View {
     }
 
     private var isCurrent: Bool {
-        playback.currentTrackID == .episode(displayedEpisode.id)
+        playback.currentTrackID == track.id
     }
 
     private var savedPositionText: String? {
@@ -232,7 +207,7 @@ struct EpisodeDetailView: View {
 
     private func chapterRow(_ chapter: Chapter) -> some View {
         Button {
-            playback.playChapter(chapter, of: .episode(displayedEpisode, show: displayedShow))
+            playback.playChapter(chapter, of: track)
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -283,7 +258,7 @@ struct EpisodeDetailView: View {
         case .loaded(let summaries):
             Section {
                 ForEach(summaries) { summary in
-                    chapterSummaryRow(summary)
+                    ChapterSummaryRow(summary: summary, expanded: $expandedSummaries)
                 }
             } header: {
                 HStack {
@@ -295,38 +270,6 @@ struct EpisodeDetailView: View {
                 }
             }
         }
-    }
-
-    private func chapterSummaryRow(_ summary: ChapterSummary) -> some View {
-        let isOpen = expandedSummaries.contains(summary.index)
-        return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                if isOpen { expandedSummaries.remove(summary.index) }
-                else { expandedSummaries.insert(summary.index) }
-            } label: {
-                HStack {
-                    Text(String(format: "Chapter %02d", summary.index))
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(isOpen ? "Collapse summary" : "Expand summary")
-
-            if isOpen {
-                Text(summary.content)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     private func load() async {
@@ -463,9 +406,9 @@ private struct EpisodePlayButton: View {
     private var title: String {
         if isStarting { return "Loading…" }
         if isPlaying { return "Pause" }
-        if isCompleted { return "Play Again" }
+        if isCompleted { return "Play again" }
         if isLoadedHere || (savedProgress?.position_ms ?? 0) > 0 { return "Resume" }
-        return "Play Episode"
+        return "Play episode"
     }
 
     private func act() {

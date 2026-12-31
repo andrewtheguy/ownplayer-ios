@@ -35,13 +35,15 @@ struct ShowsView: View {
             List(matches) { show in
                 NavigationLink(value: detail(of: show)) {
                     HStack {
-                        Text(show.name)
-                            .font(.body)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(show.name)
+                                .font(.body)
+                            CountText(count: show.episode_count, noun: "episode")
+                        }
                         Spacer()
                         FavoriteStarButton(isFavorite: show.is_favorite) {
                             toggleFavorite(show)
                         }
-                        CountBadge(count: show.episode_count)
                     }
                 }
             }

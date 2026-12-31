@@ -106,10 +106,17 @@ struct Episode: Codable, Hashable, Identifiable {
 }
 
 extension Episode {
+    /// When it aired: "2026-12-20 · 06:00–07:00".
+    var airedLine: String {
+        [DateFormatter.sharedISODate.string(from: aired_on), formatTimeSlot(time_slot)]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
     /// What the system's Now Playing shows as the title: when the episode
     /// aired, and its own title where it has one.
     var nowPlayingTitle: String {
-        [DateFormatter.sharedISODate.string(from: aired_on), formatTimeSlot(time_slot), title ?? ""]
+        [airedLine, title ?? ""]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
     }
@@ -240,6 +247,26 @@ enum Track: Codable, Hashable {
         switch self {
         case .episode(_, let show): return show.name
         case .upload(let upload): return upload.filename
+        }
+    }
+
+    /// An episode's station.
+    var station: String? {
+        guard case .episode(_, let show) = self else { return nil }
+        return show.station
+    }
+
+    /// An episode's own title, where it has one.
+    var title: String? {
+        guard case .episode(let episode, _) = self else { return nil }
+        return episode.title
+    }
+
+    /// When it aired, or was uploaded.
+    var line: String {
+        switch self {
+        case .episode(let episode, _): return episode.airedLine
+        case .upload(let upload): return upload.uploadedText
         }
     }
 

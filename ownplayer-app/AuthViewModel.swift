@@ -470,7 +470,7 @@ final class AuthViewModel: ObservableObject {
         endBackgroundIdle()
         // Another device may have taken playback over while the app was away,
         // and iOS stops the heartbeat with the app. Asked now, the player
-        // offers Take Over before anything is played.
+        // offers "Take over" before anything is played.
         Task { _ = await self.checkPlayerSession() }
     }
 

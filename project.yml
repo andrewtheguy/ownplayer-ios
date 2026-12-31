@@ -86,8 +86,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.18"
-        CURRENT_PROJECT_VERSION: "18"
+        MARKETING_VERSION: "0.0.19"
+        CURRENT_PROJECT_VERSION: "19"
         # The ../ownplayer release the P2P core is pinned to
         # (Packages/OwnPlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
