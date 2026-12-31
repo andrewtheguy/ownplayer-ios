@@ -91,7 +91,7 @@ targets:
         # The ../ownplayer release the P2P core is pinned to
         # (Packages/OwnPlayerP2P/Package.swift); scripts/bump-xcframework.sh
         # moves the two together.
-        OWNPLAYER_CORE_VERSION: "0.1.5"
+        OWNPLAYER_CORE_VERSION: "0.3.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         # iOS only: no Catalyst build, and the iPad app is not offered to Macs.
         SUPPORTS_MACCATALYST: NO
