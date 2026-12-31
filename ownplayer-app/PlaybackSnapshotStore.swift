@@ -48,8 +48,8 @@ final class PlaybackSnapshotStore {
         return d
     }()
 
-    init() throws {
-        let support = try FileManager.default.url(
+    init(storage: URL? = nil) throws {
+        let support = try storage ?? FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
@@ -94,8 +94,8 @@ final class PendingProgressStore {
     private let decoder = JSONDecoder()
     private(set) var entries: [PendingProgressEntry] = []
 
-    init() throws {
-        let support = try FileManager.default.url(
+    init(storage: URL? = nil) throws {
+        let support = try storage ?? FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,

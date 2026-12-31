@@ -57,7 +57,10 @@ struct ShowRecentEpisodesView: View {
                 Section {
                     ForEach(response.episodes) { episode in
                         NavigationLink(value: routeKey(for: episode, show: response.show)) {
-                            ShowEpisodeRow(episode: episode)
+                            ShowEpisodeRow(
+                                episode: episode,
+                                isPlayingHere: playback.isPlayingHere(.episode(episode.id))
+                            )
                         }
                     }
                 }
@@ -68,7 +71,7 @@ struct ShowRecentEpisodesView: View {
                             HStack {
                                 Label("All episodes by month", systemImage: "calendar")
                                 Spacer()
-                                CountBadge(count: response.show.episode_count)
+                                CountText(count: response.show.episode_count, noun: "episode")
                             }
                         }
                     }
@@ -101,6 +104,7 @@ struct ShowRecentEpisodesView: View {
 
 private struct ShowEpisodeRow: View {
     let episode: ShowEpisode
+    let isPlayingHere: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -120,6 +124,7 @@ private struct ShowEpisodeRow: View {
                     .lineLimit(1)
             }
             PlayStateView(
+                isPlayingHere: isPlayingHere,
                 positionMs: episode.position_ms,
                 durationMs: episode.duration_ms,
                 completed: episode.completed,
@@ -127,5 +132,6 @@ private struct ShowEpisodeRow: View {
             )
         }
         .padding(.vertical, 2)
+        .rowSeparatorAtLeadingEdge()
     }
 }

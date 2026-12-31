@@ -16,7 +16,6 @@ struct UploadsView: View {
     var body: some View {
         contentView
             .navigationTitle("Uploads")
-            .navigationBarTitleDisplayMode(.inline)
             .task {
                 await load()
                 await refreshPeriodically()
@@ -49,7 +48,10 @@ struct UploadsView: View {
                         Button {
                             open(entry.upload)
                         } label: {
-                            UploadRow(entry: entry, isNowPlaying: isNowPlaying(entry))
+                            UploadRow(
+                                entry: entry,
+                                isPlayingHere: playback.isPlayingHere(.upload(entry.key))
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -62,19 +64,11 @@ struct UploadsView: View {
         }
     }
 
-    /// Not once it is completed, or when it could not be loaded or played: the
-    /// row then says where it was left.
-    private func isNowPlaying(_ entry: ListedUpload) -> Bool {
-        playback.currentTrackID == .upload(entry.key)
-            && playback.sessionState == .active
-            && !playback.replayConfirmNeeded
-            && !playback.player.playbackUnsupported
-            && playback.loadError == nil
-    }
-
-    /// An upload has no page of its own: it is played, or shown playing.
+    /// An upload has no page of its own: it is played, or shown playing. While
+    /// another device has the session, the current one is picked anew too, for
+    /// the take-over to play it.
     private func open(_ upload: Upload) {
-        if playback.currentTrackID == .upload(upload.key) {
+        if playback.currentTrackID == .upload(upload.key), playback.sessionState != .displaced {
             playback.expand()
         } else {
             playback.play(.upload(upload))
@@ -98,7 +92,7 @@ struct UploadsView: View {
 
 private struct UploadRow: View {
     let entry: ListedUpload
-    let isNowPlaying: Bool
+    let isPlayingHere: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -109,10 +103,16 @@ private struct UploadRow: View {
                 Text(entry.upload.uploadedText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                statusView
+                PlayStateView(
+                    isPlayingHere: isPlayingHere,
+                    positionMs: entry.position_ms,
+                    durationMs: entry.duration_ms,
+                    completed: entry.completed,
+                    lastPlayedAt: entry.last_played_at
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !isNowPlaying {
+            if !isPlayingHere {
                 Image(systemName: "play.fill")
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)
@@ -120,26 +120,6 @@ private struct UploadRow: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
-        // Else it starts at the text of the Now Playing label.
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-    }
-
-    @ViewBuilder
-    private var statusView: some View {
-        if isNowPlaying {
-            Label("Now Playing", systemImage: "waveform")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.accentColor.opacity(0.15), in: Capsule())
-        } else {
-            PlayStateView(
-                positionMs: entry.position_ms,
-                durationMs: entry.duration_ms,
-                completed: entry.completed,
-                lastPlayedAt: entry.last_played_at
-            )
-        }
+        .rowSeparatorAtLeadingEdge()
     }
 }

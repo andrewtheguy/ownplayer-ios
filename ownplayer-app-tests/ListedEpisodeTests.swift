@@ -27,4 +27,10 @@ struct ListedEpisodeTests {
         #expect(monthName(0) == "0")
         #expect(monthName(13) == "13")
     }
+
+    @Test func countsSayWhatTheyCount() {
+        #expect(counted(1, "show") == "1 show")
+        #expect(counted(34, "episode") == "34 episodes")
+        #expect(counted(0, "episode") == "0 episodes")
+    }
 }

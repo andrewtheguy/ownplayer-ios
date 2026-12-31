@@ -234,6 +234,8 @@ final class AudioPlayerViewModel: ObservableObject {
             let clamped = min(target, max(0, duration - 0.5))
             let time = CMTime(seconds: clamped, preferredTimescale: 1000)
             pendingSeekSeconds = 0
+            // At once: a skip right after this goes from here.
+            elapsedTime = time.seconds
             hasFinishedPlayback = false
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in

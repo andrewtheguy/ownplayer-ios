@@ -74,7 +74,7 @@ private struct P2PStartView: View {
                     .controlSize(.large)
 
                     Button(action: auth.logout) {
-                        Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                        Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -144,7 +144,7 @@ private struct SessionValidationView: View {
                 .disabled(auth.isValidatingPlayerSession)
 
                 Button(action: auth.clearAndContinuePlayerSession) {
-                    Label("Clear and Continue", systemImage: "xmark.circle")
+                    Label("Clear and continue", systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

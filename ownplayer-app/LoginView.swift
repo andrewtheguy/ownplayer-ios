@@ -35,7 +35,7 @@ struct LoginView: View {
                 .frame(maxWidth: 480, alignment: .leading)
                 .padding(24)
             }
-            .navigationTitle("Sign In")
+            .navigationTitle("Sign in")
             .background(groupedBackground)
         }
     }
@@ -127,8 +127,8 @@ struct LoginView: View {
     }
 
     private var signInTitle: String {
-        guard auth.isLoggingIn else { return "Sign In" }
-        return auth.mode == .p2p ? "Connecting" : "Signing In"
+        guard auth.isLoggingIn else { return "Sign in" }
+        return auth.mode == .p2p ? "Connecting" : "Signing in"
     }
 
     private func submit() {

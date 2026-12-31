@@ -44,7 +44,12 @@ struct NowPlayingSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if let track = controller.currentTrack {
-                        metadata(track)
+                        TrackHeader(
+                            track: track,
+                            isPlayingHere: controller.isPlayingHere(track.id),
+                            format: controller.currentAudioFormat,
+                            isCompleted: controller.replayConfirmNeeded
+                        )
                         detailsLink(track)
                     }
                     playbackControls
@@ -69,7 +74,7 @@ struct NowPlayingSheet: View {
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(24)
             }
-            .navigationTitle("Now Playing")
+            .navigationTitle("Now playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -194,7 +199,9 @@ struct NowPlayingSheet: View {
             }
             VStack(spacing: 0) {
                 ForEach(Array(chapterSummaries.enumerated()), id: \.element.index) { offset, summary in
-                    chapterSummaryRow(summary)
+                    ChapterSummaryRow(summary: summary, expanded: $expandedSummaries)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
                     if offset < chapterSummaries.count - 1 {
                         Divider()
                     }
@@ -207,41 +214,6 @@ struct NowPlayingSheet: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            }
-        }
-    }
-
-    private func chapterSummaryRow(_ summary: ChapterSummary) -> some View {
-        let isOpen = expandedSummaries.contains(summary.index)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if isOpen { expandedSummaries.remove(summary.index) }
-                else { expandedSummaries.insert(summary.index) }
-            } label: {
-                HStack(spacing: 12) {
-                    Text(String(format: "Chapter %02d", summary.index))
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(isOpen ? "Collapse summary" : "Expand summary")
-
-            if isOpen {
-                Text(summary.content)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
             }
         }
     }
@@ -297,47 +269,6 @@ struct NowPlayingSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func metadata(_ track: Track) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(track.name)
-                .font(.title2.bold())
-            if case .episode(let episode, _) = track, let title = episode.title {
-                Text(title)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 8) {
-                switch track {
-                case .episode(let episode, _):
-                    Text(DateFormatter.sharedISODate.string(from: episode.aired_on))
-                    let slot = formatTimeSlot(episode.time_slot)
-                    if !slot.isEmpty {
-                        Text("·")
-                            .foregroundStyle(.secondary)
-                        Text(slot)
-                    }
-                case .upload(let upload):
-                    Text(upload.uploadedText)
-                }
-                if let format = controller.currentAudioFormat, !format.isEmpty {
-                    Text("·")
-                        .foregroundStyle(.secondary)
-                    Text(format.uppercased())
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(.secondary.opacity(0.15))
-                        }
-                        .accessibilityLabel("Audio format \(format.uppercased())")
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-        }
-    }
-
     private func detailsLink(_ track: Track) -> some View {
         Button {
             openDetails(of: track)
@@ -345,8 +276,8 @@ struct NowPlayingSheet: View {
             HStack(spacing: 4) {
                 Image(systemName: "list.bullet.rectangle")
                 switch track {
-                case .episode: Text("Show Episode Details")
-                case .upload: Text("Show Uploads")
+                case .episode: Text("Show episode details")
+                case .upload: Text("Show uploads")
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -366,22 +297,7 @@ struct NowPlayingSheet: View {
     }
 
     private func openDetails(of track: Track) {
-        var path = NavigationPath()
-        switch track {
-        case .episode(let episode, let show):
-            // Replace the stack so back from EpisodeDetail lands on the show's
-            // month view (matching the drill-through and rail flows).
-            let calendar = Calendar(identifier: .gregorian)
-            let components = calendar.dateComponents([.year, .month], from: episode.aired_on)
-            if let year = components.year, let month = components.month {
-                path.append(MonthRouteKey(show: show, year: year, month: month))
-            }
-            path.append(EpisodeRouteKey(episode: episode, show: show))
-        case .upload:
-            // An upload has no page of its own.
-            path.append(UploadsRouteKey())
-        }
-        navigation.path = path
+        navigation.showDetails(of: track)
         dismiss()
     }
 
@@ -401,7 +317,7 @@ struct NowPlayingSheet: View {
                 resumeButton
             case .displaced:
                 Button { controller.requestTakeOver() } label: {
-                    Label("Take Over Playback", systemImage: "arrow.uturn.right.circle.fill")
+                    Label(controller.takeOverPlays ? "Take over and play" : "Take over", systemImage: "arrow.uturn.right.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -410,7 +326,7 @@ struct NowPlayingSheet: View {
                 .disabled(!controller.canClaimSession)
             case .inactive:
                 Button { controller.requestActivate() } label: {
-                    Label("Start Playback", systemImage: "play.circle.fill")
+                    Label("Start playback", systemImage: "play.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)

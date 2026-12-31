@@ -137,7 +137,7 @@ struct MiniNowPlayingBar: View {
             ProgressView()
                 .frame(width: 44, height: 44)
         } else if controller.sessionState == .displaced {
-            Button("Play Here") {
+            Button(controller.takeOverPlays ? "Play here" : "Take over") {
                 controller.requestTakeOver()
             }
             .font(.caption.weight(.semibold))
@@ -145,7 +145,9 @@ struct MiniNowPlayingBar: View {
             .tint(.orange)
             .controlSize(.small)
             .disabled(!controller.canClaimSession)
-            .accessibilityHint("Stops the other device and plays on this one")
+            .accessibilityHint(controller.takeOverPlays
+                ? "Stops the other device and plays on this one"
+                : "Stops the other device. Nothing plays until you press Play")
         } else if controller.replayConfirmNeeded {
             Button {
                 controller.expand()

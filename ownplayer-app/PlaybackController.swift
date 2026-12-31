@@ -35,7 +35,7 @@ enum PlaybackPhase: Equatable {
 final class PlaybackController: ObservableObject {
     let auth: AuthViewModel
     let player = AudioPlayerViewModel()
-    let downloader = AudioDownloader()
+    let downloader: AudioDownloader
 
     /// The episode or upload that is played, or was last.
     @Published private(set) var currentTrack: Track?
@@ -52,6 +52,10 @@ final class PlaybackController: ObservableObject {
     /// because claiming stops another device, and a file that cannot be
     /// played is no reason to.
     @Published private var startsWhenOpened: TrackID?
+    /// Play was asked for the current track, and waits for the player session
+    /// to be claimed, which then starts it. A claim starts nothing else: what
+    /// the last run left, or was paused, stays silent.
+    @Published private(set) var startsOnClaim: Bool = false
     @Published private(set) var cachedChapters: [Chapter] = []
     /// File extension of the audio file backing the current snapshot
     /// (e.g. "mp3", "m4a", "ogg"). Mirrors `cachedSnapshot.downloadedFileExtension`
@@ -107,10 +111,11 @@ final class PlaybackController: ObservableObject {
     /// Counts sign-outs. A session claim answered after one belongs to a
     /// sign-in that is over, and must leave nothing behind for the next.
     private var signOuts = 0
-    /// The start that is waiting for its session check, or for its claim, if
-    /// one is. There is one at a time: asked for again meanwhile, it is the
-    /// same start. Set to nil (`withdrawPendingStart`) by whatever makes it
-    /// unwanted before the answer is in, so the answer starts nothing.
+    /// The start that is waiting for its session check, if one is. There is
+    /// one at a time: asked for again meanwhile, it is the same start. One
+    /// that waits for a claim is `startsOnClaim`. Set to nil
+    /// (`withdrawPendingStart`) by whatever makes it unwanted before the
+    /// answer is in, so the answer starts nothing.
     private var pendingStart: UUID?
     private static let progressSaveInterval: UInt64 = 5_000_000_000
     private static let sessionCheckIndicatorDelay: UInt64 = 300_000_000
@@ -123,12 +128,18 @@ final class PlaybackController: ObservableObject {
     /// after every successful `store.save(...)`; cleared on logout.
     private var cachedSnapshot: PlaybackSnapshot?
 
-    init(auth: AuthViewModel) {
+    private let defaults: UserDefaults
+
+    /// `storage` is where the snapshot, the queue and the audio are kept:
+    /// Application Support, unless a test gives a directory of its own.
+    init(auth: AuthViewModel, storage: URL? = nil, defaults: UserDefaults = .standard) {
         self.auth = auth
-        self.snapshotStore = try? PlaybackSnapshotStore()
-        self.pendingProgressStore = try? PendingProgressStore()
+        self.defaults = defaults
+        self.downloader = AudioDownloader(storage: storage)
+        self.snapshotStore = try? PlaybackSnapshotStore(storage: storage)
+        self.pendingProgressStore = try? PendingProgressStore(storage: storage)
         self.lastProgressSyncedAt =
-            UserDefaults.standard.object(forKey: Self.lastProgressSyncedAtKey) as? Date
+            defaults.object(forKey: Self.lastProgressSyncedAtKey) as? Date
         sessionState = auth.playerSessionToken != nil ? .active : .inactive
 
         // Lock-screen / Control Center "start playback" commands, and the end
@@ -136,12 +147,13 @@ final class PlaybackController: ObservableObject {
         // not while the session isn't active, and not before the server has
         // confirmed it. Started by the player itself, a Play tap would resume
         // audio on a session another device holds, or while sessionState is
-        // .displaced and the in-app UI shows "Take Over Playback".
+        // .displaced and the in-app UI shows "Take over".
         player.onStartRequested = { [weak self] in
             self?.requestStart()
         }
         // A Pause that finds nothing playing is for a start still waiting
-        // for its check: without this the audio would start after it.
+        // for its check, or for a claim: without this the audio would start
+        // after it.
         player.onPauseWhilePaused = { [weak self] in
             self?.withdrawPendingStart()
         }
@@ -273,7 +285,9 @@ final class PlaybackController: ObservableObject {
     private var currentNoun: String { currentTrack?.noun ?? "track" }
 
     /// Load a track and start it: from where it was left, or at `startMs`,
-    /// in place of any start chosen for it before.
+    /// in place of any start chosen for it before. While another device has
+    /// the player session the track is only shown: nothing is downloaded
+    /// before the claim, which then goes on from here.
     /// `expanding` shows the full player meanwhile.
     func play(_ track: Track, from startMs: Int? = nil, expanding: Bool = true) {
         // Cancel any prior in-flight download/prepare so a rapid-tap of a new
@@ -299,6 +313,7 @@ final class PlaybackController: ObservableObject {
         inflightPlayTask?.cancel()
         inflightPlayTask = nil
         downloader.cancelActive()
+        startsOnClaim = false
         if phase.isBusy {
             phase = .idle
         }
@@ -331,6 +346,21 @@ final class PlaybackController: ObservableObject {
             togglePlayback()
         }
     }
+
+    /// The track is the one this app plays, or has paused. "Here" because the
+    /// player session may be another device's: never for what that one plays,
+    /// nor for a track that is only shown, is completed or cannot be played.
+    func isPlayingHere(_ track: TrackID) -> Bool {
+        currentTrackID == track
+            && sessionState == .active
+            && !needsResumeFromSnapshot
+            && !replayConfirmNeeded
+            && !player.playbackUnsupported
+            && loadError == nil
+    }
+
+    /// Whether taking over also starts the current track.
+    var takeOverPlays: Bool { startsOnClaim && !replayConfirmNeeded }
 
     /// Play was pressed, and waits for the audio to open.
     var isOpeningToPlay: Bool {
@@ -376,6 +406,11 @@ final class PlaybackController: ObservableObject {
     /// Start audio, for the app's own Play and for the player's
     /// `onStartRequested`.
     private func requestStart() {
+        // The claim on its way starts it, once the position is known.
+        if sessionState == .activating, player.hasLoadedAudio {
+            startsOnClaim = true
+            return
+        }
         guard canControlPlayback, !isCompletingCurrent, !player.isPlaying else { return }
         // At its end without the replay gate, its completion was refused.
         // Nothing is left to play: Play is the retry `saveCompletion` offers.
@@ -402,6 +437,7 @@ final class PlaybackController: ObservableObject {
         pendingStart = nil
         isConfirmingSession = false
         startsWhenOpened = nil
+        startsOnClaim = false
     }
 
     private func startOpenedTrack() {
@@ -410,9 +446,10 @@ final class PlaybackController: ObservableObject {
         guard player.hasLoadedAudio, !player.playbackUnsupported else { return }
         switch sessionState {
         case .inactive: requestActivate()
-        // Claimed meanwhile, for something other than playing this.
-        case .active: requestStart()
-        case .activating, .displaced: break
+        // Claimed meanwhile, or about to be, for something other than
+        // playing this.
+        case .active, .activating: requestStart()
+        case .displaced: break
         }
     }
 
@@ -659,22 +696,31 @@ final class PlaybackController: ObservableObject {
         !player.isLoading && !player.playbackUnsupported
     }
 
+    /// Claim the player session and play the current track.
     func requestActivate() {
         guard canClaimSession else { return }
-        claimSessionAndPlay(fallbackState: .inactive)
+        startsOnClaim = true
+        Task { await claim() }
     }
 
+    /// Take playback back from another device. The current track starts only
+    /// if that was asked for (`startsOnClaim`).
     func requestTakeOver() {
         guard canClaimSession else { return }
-        claimSessionAndPlay(fallbackState: .displaced)
+        Task { await claim() }
     }
 
     /// Claim the player session without playing anything, for a change only
     /// its holder may make. Whether it is held now.
     func claimSession() async -> Bool {
-        // An offline start is active without a token (claimSessionAndPlay).
-        if sessionState != .active || auth.playerSessionToken == nil {
-            await claimSessionOnly()
+        if sessionState == .active {
+            // An offline start is active without a token (`claim`).
+            if auth.playerSessionToken == nil {
+                await claimForOfflineStart()
+            }
+        } else {
+            startsOnClaim = false
+            await claim(allowingOffline: false)
         }
         return auth.playerSessionToken != nil && sessionState == .active
     }
@@ -713,28 +759,46 @@ final class PlaybackController: ObservableObject {
             cachedChapters = track.chapters
             currentAudioFormat = nil
             goneTrack = nil
+            forgetPosition()
         }
         chosenStart = startMs.map { (track.id, $0) }
         loadError = nil
-        replayConfirmNeeded = false
-        resumePositionMs = 0
-        lastSavedPositionMs = -1
+        if expanding {
+            isExpanded = true
+        }
+
+        // Another device has the session, or a claim is on its way, which
+        // settles the state itself. The claim takes it up from here. The same
+        // track keeps its replay gate meanwhile, unless a start was chosen:
+        // its audio may be loaded, and the claim then goes on with that.
+        if sessionState == .displaced || sessionState == .activating {
+            if chosenStart != nil { replayConfirmNeeded = false }
+            phase = .idle
+            startsOnClaim = true
+            return
+        }
+
+        forgetPosition()
         phase = .preparing
-        // An offline start is active without a token (claimSessionAndPlay),
-        // and prepares its audio through here: it stays active. Only for
+        // An offline start is active without a token (claim), and
+        // prepares its audio through here: it stays active. Only for
         // that track: another one may be picked with the network back, and
         // would then play and queue its progress without ever claiming.
         let activeOffline = sessionState == .active && isOffline && isSameTrack
-        if sessionState != .displaced, !activeOffline {
+        if !activeOffline {
             sessionState = auth.playerSessionToken != nil ? .active : .inactive
-        }
-        if expanding {
-            isExpanded = true
         }
 
         if Task.isCancelled { return }
 
         await fetchResumeAndPrepare(track)
+    }
+
+    /// Where the current track was left is read anew.
+    private func forgetPosition() {
+        replayConfirmNeeded = false
+        resumePositionMs = 0
+        lastSavedPositionMs = -1
     }
 
     private func fetchResumeAndPrepare(_ track: Track) async {
@@ -761,7 +825,7 @@ final class PlaybackController: ObservableObject {
             resumePositionMs = progress.position_ms
             progressFetched = true
             isOffline = false
-            // An offline start (claimSessionAndPlay) is active without a
+            // An offline start (claim) is active without a
             // token, and the server has just answered: playing on would
             // never claim the session, and would queue progress the server
             // is there to take. It is claimed once the audio has opened.
@@ -823,6 +887,14 @@ final class PlaybackController: ObservableObject {
         // A file already on disk is returned without a request, which says
         // nothing about the network.
         let wasCached = downloader.cachedFileURL(track: track.id) != nil
+        // Another device may have taken the session over since this app last
+        // heard, and a download is for the one that plays: the server is
+        // asked first. If so the displacement has cancelled this start. (With
+        // the file on disk the start itself asks, below.)
+        if !wasCached, auth.playerSessionToken != nil {
+            _ = await auth.checkPlayerSession()
+            if Task.isCancelled { return }
+        }
         let localURL: URL
         do {
             phase = .downloading(0)
@@ -880,7 +952,7 @@ final class PlaybackController: ObservableObject {
             // Else it still has to outlast the claim, which asks the server
             // for the position again.
             chosenStart = nil
-        } else if sessionState == .inactive, !replayConfirmNeeded, player.hasLoadedAudio {
+        } else if sessionState != .displaced, !replayConfirmNeeded, player.hasLoadedAudio {
             startsWhenOpened = track.id
         }
 
@@ -895,61 +967,34 @@ final class PlaybackController: ObservableObject {
 
     // MARK: - Session transitions
 
-    private func claimSessionOnly() async {
+    /// Claim the player session for what already plays without one, started
+    /// offline: it goes on, whether the claim works or not. Whoever asked says
+    /// so when it fails.
+    private func claimForOfflineStart() async {
         guard let client = APIClient(auth: auth) else { return }
-        // What was started offline goes on, whether the claim works or not.
-        let startedOffline = sessionState == .active
-        let fallbackState: SessionState = sessionState == .displaced ? .displaced : .inactive
-        if !startedOffline {
-            sessionState = .activating
-            loadError = nil
-        }
         let signOuts = self.signOuts
         do {
             let claim = try await client.claimSession()
-            // Signed out while the server answered: the token would outlive
-            // the sign-in it was claimed for, and be the next one's.
             guard signOuts == self.signOuts else { return }
             auth.setPlayerSessionToken(claim.session_token)
-            sessionState = .active
             isOffline = false
-            if startedOffline {
-                // Its position here is the latest: the server only gets it.
-                await sendQueuedProgress(client: client)
-            } else if currentTrack != nil {
-                await syncResumePositionFromServer(client: client)
-            }
-        } catch _ where signOuts != self.signOuts {
-            // Signed out while the server was asked: nothing of it is left to settle.
+            // Its position here is the latest: the server only gets it.
+            await sendQueuedProgress(client: client)
         } catch APIError.unauthorized {
-            auth.logout()
-        } catch _ where startedOffline {
-            // Whoever asked says that it failed.
-        } catch APIError.transport(let urlError) {
-            sessionState = fallbackState
-            loadError = urlError.localizedDescription
+            if signOuts == self.signOuts { auth.logout() }
         } catch {
-            sessionState = fallbackState
-            loadError = errorMessage(error)
         }
     }
 
-    /// Claim the player session and start audio, unless the start is
-    /// withdrawn (`pendingStart`) before the server has answered: the session
-    /// is held then, and nothing plays.
-    private func claimSessionAndPlay(fallbackState: SessionState) {
-        // In place of a start still waiting for its check, which was for the
-        // session this one replaces.
-        let start = UUID()
-        pendingStart = start
-        Task {
-            await claimSessionAndPlay(start, fallbackState: fallbackState)
-            if pendingStart == start { withdrawPendingStart() }
-        }
-    }
-
-    private func claimSessionAndPlay(_ start: UUID, fallbackState: SessionState) async {
+    /// Claim the player session, from another device if one has it. The
+    /// current track then starts if that was asked for (`startsOnClaim`) and
+    /// not withdrawn, by a Pause or another track, before the answer.
+    ///
+    /// `allowingOffline`: with no network, what is on disk may play without a
+    /// session. Not for a claim that is itself what was asked for.
+    private func claim(allowingOffline: Bool = true) async {
         guard let client = APIClient(auth: auth) else { return }
+        let fallbackState: SessionState = sessionState == .displaced ? .displaced : .inactive
         sessionState = .activating
         loadError = nil
         let signOuts = self.signOuts
@@ -959,80 +1004,106 @@ final class PlaybackController: ObservableObject {
             // the sign-in it was claimed for, and be the next one's.
             guard signOuts == self.signOuts else { return }
             auth.setPlayerSessionToken(claim.session_token)
-            sessionState = .active
             isOffline = false
-            // Fresh-launch path: snapshot hydrated currentTrack but
-            // the player asset is unloaded. togglePlayback() would no-op — kick
-            // off the download/prepare flow instead. play() will re-fetch
-            // progress and auto-toggle on completion.
-            if !player.hasLoadedAudio, currentTrack != nil {
-                if pendingStart == start { resumeFromSnapshot() }
-                return
+            // To the server's position first, so that a take-over goes on from
+            // where the other device left off. The session is not active until
+            // then: a start or a skip would go from this app's old position,
+            // and save that over the other device's. What is still to be
+            // loaded reads the position itself.
+            if currentTrack != nil, !startsOnClaim || player.hasLoadedAudio {
+                await syncResumePositionFromServer(client: client, claimed: claim.session_token)
+                // The session may be gone by now, lost to another device or to
+                // sign-out, and even claimed anew: the start then waits for
+                // that claim.
+                guard signOuts == self.signOuts,
+                      sessionState == .activating,
+                      auth.playerSessionToken == claim.session_token else { return }
             }
-            // Already-loaded path: sync to the latest server-side position so a
-            // take-over (or a delayed Start Playback) resumes from wherever the
-            // prior holder left off, not the snapshot we fetched at beginPlay
-            // time. Then start playback. Skip auto-play when a replay gate or
-            // unplayable asset is in the way — either is "needs user action".
-            await syncResumePositionFromServer(client: client)
-            // The claim is what allows this start, so it is not checked again.
-            // It may be gone by now all the same, lost to another device while
-            // the position was fetched. Withdrawn, by a Pause, another track
-            // or sign-out, it starts nothing.
-            if pendingStart == start,
-               canControlPlayback,
-               !player.isPlaying {
-                player.togglePlayback()
-            }
+            sessionState = .active
+            startClaimedTrack()
         } catch _ where signOuts != self.signOuts {
             // Signed out while the server was asked: nothing of it is left to settle.
         } catch APIError.unauthorized {
             auth.logout()
         } catch APIError.transport(let urlError) {
-            // No network: if we have the audio on disk and a snapshot, allow
-            // local playback without claiming the server session. The user gets
-            // immediate listening, and progress is queued. Nothing claims the
-            // session when the network comes back while this plays: that waits
-            // for the next claim (another track, a takeover, a relaunch),
-            // which also sends the queue.
-            if let track = currentTrack,
+            // No network: if we have the audio on disk, allow local playback
+            // without claiming the server session. The user gets immediate
+            // listening, and progress is queued. Nothing claims the session
+            // when the network comes back while this plays: that waits for the
+            // next claim (another track, a takeover, a relaunch), which also
+            // sends the queue.
+            if allowingOffline, let track = currentTrack,
                downloader.cachedFileURL(track: track.id) != nil {
                 sessionState = .active
                 isOffline = true
-                guard pendingStart == start else { return }
-                if !player.hasLoadedAudio {
-                    // Same fresh-launch case as the online path: prepare the
-                    // cached audio before trying to play.
-                    resumeFromSnapshot()
-                } else if !player.isPlaying, !replayConfirmNeeded, !player.playbackUnsupported {
-                    player.togglePlayback()
-                }
+                startClaimedTrack()
             } else {
-                sessionState = fallbackState
-                loadError = urlError.localizedDescription
+                claimFailed(urlError.localizedDescription, fallbackState: fallbackState)
             }
         } catch {
-            sessionState = fallbackState
-            loadError = errorMessage(error)
+            claimFailed(errorMessage(error), fallbackState: fallbackState)
         }
     }
 
-    /// Move the loaded audio to the server's position, right after a claim.
-    private func syncResumePositionFromServer(client: APIClient) async {
+    private func claimFailed(_ message: String, fallbackState: SessionState) {
+        sessionState = fallbackState
+        loadError = message
+        // Still what "Take over" would start. Without another device in the
+        // way, Play asks anew.
+        if fallbackState == .inactive { startsOnClaim = false }
+    }
+
+    /// The claim is what allows this start, so the session is not checked
+    /// again. A replay gate or an unplayable file needs the user.
+    private func startClaimedTrack() {
+        // Here, and not with the server's position: that may not have been
+        // read, and this one does not depend on it. With nothing loaded, the
+        // prepare applies it.
+        if player.hasLoadedAudio, let chosen = chosenStart, chosen.track == currentTrackID {
+            chosenStart = nil
+            resumePositionMs = chosen.positionMs
+            lastSavedPositionMs = -1
+            player.setResumePosition(toSeconds: Double(chosen.positionMs) / 1000)
+        }
+        guard startsOnClaim else { return }
+        startsOnClaim = false
+        if !player.hasLoadedAudio {
+            // Asked for while the session was not this app's, or right after
+            // launch: the download and prepare fetch the progress, and play.
+            resumeFromSnapshot(expanding: false)
+        } else if canControlPlayback, !player.isPlaying {
+            player.togglePlayback()
+        }
+    }
+
+    /// Move the current track to the server's position, right after the claim
+    /// that was answered with the token `claimed`.
+    private func syncResumePositionFromServer(client: APIClient, claimed: String) async {
         // What was queued while there was no session goes first.
         await sendQueuedProgress(client: client)
         guard let track = currentTrack else { return }
         do {
             let progress = try await latestProgress(track: track.id, client: client)
             // Another track was opened meanwhile: the answer is not about it.
-            guard currentTrackID == track.id else { return }
+            // Or this claim was lost, and maybe followed by another one, which
+            // asks for itself: the answer is too old to go by.
+            guard currentTrackID == track.id, auth.playerSessionToken == claimed else { return }
             let chosen = chosenStart?.track == track.id ? chosenStart : nil
-            chosenStart = nil
             replayConfirmNeeded = chosen == nil && progress.completed
             let positionMs = chosen?.positionMs ?? progress.position_ms
-            player.setResumePosition(toSeconds: Double(positionMs) / 1000)
+            // A chosen start is applied by `startClaimedTrack`.
+            if player.hasLoadedAudio, chosen == nil {
+                player.setResumePosition(toSeconds: Double(positionMs) / 1000)
+            }
             resumePositionMs = positionMs
             lastSavedPositionMs = chosen == nil ? positionMs : -1
+            // What the mini bar shows while no audio is loaded.
+            persistSnapshot(progressOverride: ProgressResponse(
+                position_ms: positionMs,
+                duration_ms: progress.duration_ms ?? snapshotDurationSeconds.map { Int($0 * 1000) },
+                completed: replayConfirmNeeded,
+                last_played_at: nil
+            ))
         } catch APIError.unauthorized {
             auth.logout()
         } catch {
@@ -1049,12 +1120,19 @@ final class PlaybackController: ObservableObject {
         }
     }
 
+    /// The session is another device's. What played here, or was on its way
+    /// to, stops, a download included, and goes on when it is taken back.
     private func handleDisplacement() {
+        let wasStarting = player.isPlaying || phase.isBusy || pendingStart != nil
+            || startsWhenOpened != nil || startsOnClaim
         if auth.playerSessionToken != nil {
             auth.setPlayerSessionToken(nil)
         }
         sessionState = .displaced
+        withdrawPendingStart()
+        if phase.isBusy { cancelDownload() }
         if player.isPlaying { player.togglePlayback() }
+        startsOnClaim = wasStarting
     }
 
     // MARK: - Progress / completion
@@ -1218,7 +1296,7 @@ final class PlaybackController: ObservableObject {
         guard isSignedIn(as: client) else { return }
         let now = Date()
         lastProgressSyncedAt = now
-        UserDefaults.standard.set(now, forKey: Self.lastProgressSyncedAtKey)
+        defaults.set(now, forKey: Self.lastProgressSyncedAtKey)
     }
 
     private func isSignedIn(as client: APIClient) -> Bool {
@@ -1337,7 +1415,7 @@ final class PlaybackController: ObservableObject {
               player.hasLoadedAudio,
               !player.playbackUnsupported else { return }
         // No `playerSessionToken != nil` guard here: the offline-bypass branch
-        // in `claimSessionAndPlay` runs the user as `.active` without a token,
+        // in `claim` runs the user as `.active` without a token,
         // and saveProgress already handles that case by writing the snapshot
         // and enqueueing the entry for flush-on-reconnect. Skipping completion
         // there would silently drop a natural-end save. The gate shows once
@@ -1364,7 +1442,7 @@ final class PlaybackController: ObservableObject {
         currentAudioFormat = nil
         pendingProgressStore?.clear()
         lastProgressSyncedAt = nil
-        UserDefaults.standard.removeObject(forKey: Self.lastProgressSyncedAtKey)
+        defaults.removeObject(forKey: Self.lastProgressSyncedAtKey)
         player.stop()
         currentTrack = nil
         cachedChapters = []
