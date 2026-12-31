@@ -284,3 +284,7 @@ xcrun devicectl device install app --device <IDENTIFIER> ./build/export/s3player
 ```
 
 Or over the air, with no paired Mac: `scripts/serve-ipa-ota.sh` serves the exported `.ipa` through a temporary HTTPS tunnel and prints an `itms-services://` link and QR code to open on the phone (the signing profile must still cover the device; see `--help`).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
