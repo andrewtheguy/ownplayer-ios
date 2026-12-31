@@ -1,6 +1,6 @@
-# s3player-ios
+# ownplayer-ios
 
-A SwiftUI iOS client for the [s3player](https://github.com/andrewtheguy/s3player) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback. The desktop app, for macOS and Windows, lives in the s3player repository.
+A SwiftUI iOS client for the [OwnPlayer](https://github.com/andrewtheguy/ownplayer) backend — a single-password-gated audio service that indexes radio show recordings stored in S3 and exposes a JSON API for browse and playback. The desktop app, for macOS and Windows, lives in the OwnPlayer repository.
 
 The native app mirrors the web frontend's UX (Stations → Shows → Year/Month → Episodes → Player) with iOS-native niceties: lock-screen Now Playing, background audio, single-active-session playback with takeover, and resume on entry.
 
@@ -8,9 +8,9 @@ The native app mirrors the web frontend's UX (Stations → Shows → Year/Month 
 
 - Xcode 26.x on Apple Silicon (deployment target iOS 18.4).
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`.
-- A reachable s3player backend (e.g. `https://s3player.local.168234.xyz` or a local `http://localhost:47653`), or one running with P2P enabled, which needs no URL (see [Sign-in](#sign-in)).
+- A reachable OwnPlayer backend (e.g. `https://ownplayer.local.168234.xyz` or a local `http://localhost:47653`), or one running with P2P enabled, which needs no URL (see [Sign-in](#sign-in)).
 - The site password configured on that backend.
-- Nothing extra for the P2P core: it is a prebuilt Rust static library that Xcode downloads from an s3player release (see [P2P core](#p2p-core)). Rust is only needed to build it yourself.
+- Nothing extra for the P2P core: it is a prebuilt Rust static library that Xcode downloads from an OwnPlayer release (see [P2P core](#p2p-core)). Rust is only needed to build it yourself.
 
 The helper scripts that wrap shared tooling (`scripts/create-archive-ios.sh`, `run-device-ios.sh`, `list-devices-ios.sh`, `serve-ipa-ota.sh`, `mac-ci.sh`) also need the sibling [`../devtools`](https://github.com/andrewtheguy/devtools) checkout, or `DEVTOOLS_DIR` pointing to it. They read this repo's values from `.devtools.conf`.
 
@@ -20,7 +20,7 @@ The helper scripts that wrap shared tooling (`scripts/create-archive-ios.sh`, `r
 
    ```sh
    xcodegen generate
-   open s3player-app.xcodeproj
+   open ownplayer-app.xcodeproj
    ```
 
 2. **Set signing.** Copy the sample and fill in your Team ID (gitignored, so it stays local and survives `xcodegen generate`):
@@ -42,12 +42,12 @@ security find-certificate -a -c "Apple Development" -p \
 
 ## Running
 
-Open `s3player-app.xcodeproj` and either:
+Open `ownplayer-app.xcodeproj` and either:
 
 - **Simulator:** select the destination, press ▶.
 - **Physical iPad/iPhone:** plug the device in, select it as the destination, ▶. Personal-team dev installs expire after 7 days; re-run to refresh.
 
-Debug and Release are separate apps that install side by side: a Debug build has its own bundle id (`…s3player-app.debug`) and a "DEV" ribbon on its icon.
+Debug and Release are separate apps that install side by side: a Debug build has its own bundle id (`…ownplayer-app.debug`) and a "DEV" ribbon on its icon.
 
 Or via CLI on a paired device — build, install, and launch (signed with the team from `Developer.local.xcconfig`):
 
@@ -65,14 +65,14 @@ SIM="iPhone 17"
 xcrun simctl boot "$SIM" 2>/dev/null || true
 
 xcodebuild \
-  -project s3player-app.xcodeproj \
-  -scheme s3player-app \
+  -project ownplayer-app.xcodeproj \
+  -scheme ownplayer-app \
   -destination "platform=iOS Simulator,name=$SIM" \
   -configuration Debug \
   -derivedDataPath build/derived \
   build CODE_SIGNING_ALLOWED=NO
 
-APP=build/derived/Build/Products/Debug-iphonesimulator/s3player-app.app
+APP=build/derived/Build/Products/Debug-iphonesimulator/ownplayer-app.app
 xcrun simctl install "$SIM" "$APP"
 xcrun simctl launch "$SIM" "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")"
 open -a Simulator
@@ -94,14 +94,14 @@ ci/ci.sh device         # opt-in: signed device build
 | --- | --- | --- |
 | `simulator` | Debug build for the iOS Simulator (generic destination, so no particular simulator has to be installed) | Yes |
 | `smoke` | Installs the simulator build, launches it and checks it is still running after 5s | Yes |
-| `unit` | The unit tests in `s3player-app-tests`, on the simulator | Yes |
+| `unit` | The unit tests in `ownplayer-app-tests`, on the simulator | Yes |
 | `unsigned` | Unsigned Release iOS archive: no signature or profile, the Release bundle id, and the background audio mode in `Info.plist` | Yes |
-| `device` | Signed Debug device build and signature verification (needs `Developer.local.xcconfig` or `S3PLAYER_CI_TEAM`) | No |
-| `core` | Builds the P2P core from the sibling `../s3player` working tree and makes the jobs named after it link that build | No |
+| `device` | Signed Debug device build and signature verification (needs `Developer.local.xcconfig` or `OWNPLAYER_CI_TEAM`) | No |
+| `core` | Builds the P2P core from the sibling `../ownplayer` working tree and makes the jobs named after it link that build | No |
 
-Run `simulator` before a standalone `smoke`: smoke uses its existing build. `smoke` and `unit` run on the `iPhone 17` simulator; set `S3PLAYER_CI_SIM` to another installed simulator name. Products live under `build/ci/`, or under `S3PLAYER_CI_BUILD_DIR` when set.
+Run `simulator` before a standalone `smoke`: smoke uses its existing build. `smoke` and `unit` run on the `iPhone 17` simulator; set `OWNPLAYER_CI_SIM` to another installed simulator name. Products live under `build/ci/`, or under `OWNPLAYER_CI_BUILD_DIR` when set.
 
-From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree, the sibling `../s3player` (for the `core` job) and `../devtools` to the Mac build host and runs `ci/ci.sh` there, streaming the output back (`--sync-only` and `--shell` push without running).
+From a Linux checkout, `scripts/mac-ci.sh [jobs…]` rsyncs this working tree, the sibling `../ownplayer` (for the `core` job) and `../devtools` to the Mac build host and runs `ci/ci.sh` there, streaming the output back (`--sync-only` and `--shell` push without running).
 
 ### On GitHub
 
@@ -133,19 +133,19 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    scripts/publish-release.sh                          # build, then publish
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`, or the script there) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `unsigned` CI job builds and checks. Sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`, or the script there) a prerelease. The release carries the unsigned iOS archive (`ownplayer-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt`: what the `unsigned` CI job builds and checks. Sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
 
 ## P2P core
 
-P2P sign-in is carried by a Rust library, the crate `crates/s3player-core` of the sibling [s3player](https://github.com/andrewtheguy/s3player) repo, linked as a static library through the local Swift package `Packages/S3PlayerP2P`. It is built for Apple Silicon only, so the simulator build is arm64.
+P2P sign-in is carried by a Rust library, the crate `crates/ownplayer-core` of the sibling [OwnPlayer](https://github.com/andrewtheguy/ownplayer) repo, linked as a static library through the local Swift package `Packages/OwnPlayerP2P`. It is built for Apple Silicon only, so the simulator build is arm64.
 
-- **Pinned release (default).** The package downloads `libs3player-apple.xcframework.zip` from an s3player release, by URL and checksum. `scripts/bump-xcframework.sh [tag]` moves the pin (and `S3PLAYER_CORE_VERSION` in `project.yml`) to a release, the latest when no tag is given.
-- **Local build.** To try an unreleased core, build it in the sibling checkout and generate and build with `S3PLAYER_LOCAL_XCFRAMEWORK=1`. The choice is made when the project is generated, so set it for both:
+- **Pinned release (default).** The package downloads `libownplayer-apple.xcframework.zip` from an OwnPlayer release, by URL and checksum. `scripts/bump-xcframework.sh [tag]` moves the pin (and `OWNPLAYER_CORE_VERSION` in `project.yml`) to a release, the latest when no tag is given.
+- **Local build.** To try an unreleased core, build it in the sibling checkout and generate and build with `OWNPLAYER_LOCAL_XCFRAMEWORK=1`. The choice is made when the project is generated, so set it for both:
 
   ```sh
-  (cd ../s3player && ./build-apple.sh release)
-  S3PLAYER_LOCAL_XCFRAMEWORK=1 xcodegen generate
-  S3PLAYER_LOCAL_XCFRAMEWORK=1 xcodebuild ...
+  (cd ../ownplayer && ./build-apple.sh release)
+  OWNPLAYER_LOCAL_XCFRAMEWORK=1 xcodegen generate
+  OWNPLAYER_LOCAL_XCFRAMEWORK=1 xcodebuild ...
   ```
 
   `ci/ci.sh core simulator smoke` does the same in one go. Regenerate without the variable to go back to the pinned release.
@@ -154,8 +154,8 @@ P2P sign-in is carried by a Rust library, the crate `crates/s3player-core` of th
 
 The first screen offers two ways to reach the server, and asks for the site password either way:
 
-- **API URL**: **Host** is the backend base URL (e.g. `https://s3player.local.168234.xyz`).
-- **P2P (experimental)**: **Server endpoint ID** is the 64-character ID a server started with `s3player server --p2p` logs at startup (and `s3player p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
+- **API URL**: **Host** is the backend base URL (e.g. `https://ownplayer.local.168234.xyz`).
+- **P2P (experimental)**: **Server endpoint ID** is the 64-character ID a server started with `ownplayer server --p2p` logs at startup (and `ownplayer p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
 
 The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
 
@@ -265,13 +265,13 @@ Create an iOS device archive and export a development `.ipa` in one step:
 scripts/create-archive-ios.sh
 ```
 
-The script regenerates the project (`--no-generate` skips that), writes an iOS-only archive to `./build/s3player-app-ios.xcarchive` using `-destination 'generic/platform=iOS'` and `-sdk iphoneos`, then generates a temporary `ExportOptions.plist` with `method = debugging`, the `DEVELOPMENT_TEAM` from `Developer.local.xcconfig`, and automatic signing, and exports into `./build/export`.
+The script regenerates the project (`--no-generate` skips that), writes an iOS-only archive to `./build/ownplayer-app-ios.xcarchive` using `-destination 'generic/platform=iOS'` and `-sdk iphoneos`, then generates a temporary `ExportOptions.plist` with `method = debugging`, the `DEVELOPMENT_TEAM` from `Developer.local.xcconfig`, and automatic signing, and exports into `./build/export`.
 
 Use flags when you need an explicit team ID, explicit paths, or another export method:
 
 ```sh
 scripts/create-archive-ios.sh <TEAM_ID> \
-  --archive-path /path/to/s3player-app-ios.xcarchive \
+  --archive-path /path/to/ownplayer-app-ios.xcarchive \
   --export-path /path/to/output \
   --method debugging # Internal dev testing on registered devices.
 ```
@@ -280,7 +280,7 @@ Install on a paired device:
 
 ```sh
 scripts/list-devices-ios.sh
-xcrun devicectl device install app --device <IDENTIFIER> ./build/export/s3player-app.ipa
+xcrun devicectl device install app --device <IDENTIFIER> ./build/export/ownplayer-app.ipa
 ```
 
 Or over the air, with no paired Mac: `scripts/serve-ipa-ota.sh` serves the exported `.ipa` through a temporary HTTPS tunnel and prints an `itms-services://` link and QR code to open on the phone (the signing profile must still cover the device; see `--help`).
