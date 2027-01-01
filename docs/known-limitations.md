@@ -8,7 +8,7 @@ Rare cases in sign-out, progress sync and uploads that are accepted, not handled
 - **A deleted track after a relaunch.** The server answers for an episode or upload it no longer has as for one never played. The app learns that it is gone from a refused progress write and then keeps its own position, but does not remember it across launches. Relaunched with no position waiting to be sent, it plays the copy on the device from the beginning.
 - **Two uploads whose names differ only in Unicode form.** The server tells upload keys apart by their bytes, but Swift compares strings by canonical equivalence. Two files uploaded in the same second, under names that look the same but are encoded differently (NFC and NFD), are one upload to the app: their rows and a queued position can be mixed up.
 
-## P2P (experimental)
+## P2P (alpha)
 
 - **Relayed connections are slow.** When the app and the server cannot reach each other directly (both behind NATs that do not allow hole punching, or UDP blocked), everything goes through one of n0's public relays, which limit how fast an endpoint may send. Browsing is unaffected; an episode's download can take longer than over a URL (the core logs a warning when the relay is throttling it). A server with a reachable UDP port (`P2P_PORT` plus a firewall rule or port forward) gets direct connections.
 - **The server needs n0's public services.** It is found through n0's address lookup and relays. iOS gives an app no mDNS, so the app cannot find a server on its own network without them, and cannot use one that is offline from the internet.

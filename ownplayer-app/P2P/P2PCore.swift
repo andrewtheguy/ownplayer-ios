@@ -6,7 +6,7 @@
 import Foundation
 import Network
 
-/// The P2P transport (experimental): reaches the server by its iroh endpoint
+/// The P2P transport (alpha): reaches the server by its iroh endpoint
 /// ID instead of a URL, through the Rust client core (Packages/OwnPlayerP2P,
 /// declared in ownplayer_p2p.h).
 ///

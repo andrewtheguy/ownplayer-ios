@@ -8,7 +8,7 @@
 import Combine
 import Foundation
 
-/// How the app reaches the server: by URL, or over P2P (experimental) by the
+/// How the app reaches the server: by URL, or over P2P (alpha) by the
 /// server's iroh endpoint ID. Sign-in is the same either way, with the site
 /// password; only the address differs.
 enum ConnectionMode: String, CaseIterable, Identifiable {
@@ -20,7 +20,7 @@ enum ConnectionMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .url: return "API URL"
-        case .p2p: return "P2P (experimental)"
+        case .p2p: return "P2P (alpha)"
         }
     }
 }

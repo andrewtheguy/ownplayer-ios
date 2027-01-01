@@ -155,7 +155,7 @@ P2P sign-in is carried by a Rust library, the crate `crates/ownplayer-core` of t
 The first screen offers two ways to reach the server, and asks for the site password either way:
 
 - **API URL**: **Host** is the backend base URL (e.g. `https://ownplayer.local.168234.xyz`).
-- **P2P (experimental)**: **Server endpoint ID** is the 64-character ID a server started with `ownplayer server --p2p` logs at startup (and `ownplayer p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
+- **P2P (alpha)**: **Server endpoint ID** is the 64-character ID a server started with `ownplayer server --p2p` logs at startup (and `ownplayer p2p-keygen` prints). No URL is needed: the app finds the server by that ID over [iroh](https://www.iroh.computer) and connects to it directly when the two networks allow it, otherwise through a public relay. The ID is an address, not a secret; the password is still what signs you in.
 
 The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign out** in the "…" menu clears it.
 
@@ -256,7 +256,7 @@ The server serves one API version at a time and answers 400 for any other. The a
 
 ## Known limitations
 
-Rare cases in sign-out, progress sync and uploads that are accepted, not handled, and the limits of the experimental P2P mode, are listed in [docs/known-limitations.md](docs/known-limitations.md).
+Rare cases in sign-out, progress sync and uploads that are accepted, not handled, and the limits of the alpha P2P mode, are listed in [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Distribution
 
